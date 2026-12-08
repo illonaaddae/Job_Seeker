@@ -44,6 +44,8 @@ from .auth import (
 )
 
 DASHBOARD_DIST = Path(__file__).resolve().parent.parent.parent / "dashboard" / "dist"
+# Azure Container Apps ingress and App Service each add one X-Forwarded-For hop.
+DEFAULT_TRUSTED_PROXY_HOPS = 1
 
 Route = tuple[str, Pattern[str], Callable[..., Any]]
 
@@ -55,6 +57,17 @@ def _claude_usable() -> bool:
         return is_available()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _forwarded_host(entry: str) -> str:
+    """Drop a port from an X-Forwarded-For entry (App Service sends ip:port), so
+    a new connection from the same address keeps the same throttle key."""
+    if entry.startswith("[") and "]" in entry:
+        return entry[1 : entry.index("]")]
+    host, sep, port = entry.rpartition(":")
+    if sep and host.count(":") == 0 and port.isdigit():
+        return host
+    return entry
 
 
 def _fingerprint(value: str) -> str:
@@ -683,12 +696,26 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def client_key(self) -> str:
-        """Identify the caller for throttling. Behind Azure ingress the real
-        address is in X-Forwarded-For, and only its first entry is meaningful."""
-        forwarded = self.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-        return self.client_address[0] if self.client_address else "unknown"
+        """Identify the caller for throttling.
+
+        Each proxy appends the address it received from to X-Forwarded-For, so
+        only the last TRUSTED_PROXY_HOPS entries were written by infrastructure;
+        anything before them is whatever the client sent. With no trusted proxy
+        (TRUSTED_PROXY_HOPS=0) the header is ignored and the socket peer is used.
+        """
+        peer = self.client_address[0] if self.client_address else "unknown"
+        hops = env.get_int("TRUSTED_PROXY_HOPS", DEFAULT_TRUSTED_PROXY_HOPS)
+        if hops <= 0:
+            return peer
+        entries = [
+            part.strip()
+            for header in self.headers.get_all("X-Forwarded-For") or []
+            for part in header.split(",")
+            if part.strip()
+        ]
+        if len(entries) < hops:
+            return peer
+        return _forwarded_host(entries[-hops])
 
     @property
     def is_https(self) -> bool:

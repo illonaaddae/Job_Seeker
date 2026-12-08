@@ -1,8 +1,19 @@
 """Authentication is the only thing standing between the internet and an inbox."""
 
+import http.client
+import json
+import os
+import tempfile
+import threading
 import time
 import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
+from jobseeker.config import Settings
+from jobseeker.pipeline import Pipeline
+from jobseeker.server.app import build_handler
 from jobseeker.server.auth import (
     LoginThrottle,
     SessionSigner,
@@ -92,6 +103,84 @@ class TestThrottle(unittest.TestCase):
         time.sleep(1.1)
         # The two stale failures are discarded, so this is treated as the first.
         self.assertEqual(throttle.record_failure("1.2.3.4"), 2)
+
+
+    def test_failures_across_many_clients_trip_the_global_lockout(self):
+        throttle = LoginThrottle(max_attempts=8, global_max_attempts=5, global_lockout=60)
+        for n in range(5):
+            throttle.record_failure(f"10.0.0.{n}")
+        self.assertGreater(throttle.locked_for("10.0.0.99"), 0)
+
+    def test_the_global_lockout_grows_on_each_repeat(self):
+        throttle = LoginThrottle(global_max_attempts=2, global_lockout=10, lockout=900)
+        throttle.record_failure("a")
+        throttle.record_failure("b")
+        first = throttle.locked_for("c")
+        throttle.record_failure("c")
+        throttle.record_failure("d")
+        self.assertGreater(throttle.locked_for("e"), first)
+
+
+class TestLoginEndpointThrottle(unittest.TestCase):
+    """The lockout must hold however the caller fills in X-Forwarded-For."""
+
+    PASSWORD = "the-real-password"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        pipeline = Pipeline(
+            Settings(
+                profile_path="data/profile.example.json",
+                boards_path="data/boards.json",
+                db_path=str(root / "test.db"),
+                letters_dir=str(root / "letters"),
+                cv_dir=str(root / "cv"),
+                writer="template",
+            )
+        )
+        pipeline.db.set_setting("auth_password_hash", hash_password(self.PASSWORD))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(pipeline))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _login(self, password: str, forwarded: str | None = None) -> int:
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+        headers = {"Content-Type": "application/json"}
+        if forwarded is not None:
+            headers["X-Forwarded-For"] = forwarded
+        conn.request("POST", "/auth/login", json.dumps({"password": password}), headers)
+        status = conn.getresponse().status
+        conn.close()
+        return status
+
+    def test_rotating_the_first_forwarded_entry_does_not_avoid_the_lockout(self):
+        # The proxy appends the real address; the attacker controls the rest.
+        statuses = [
+            self._login("wrong-password", f"198.51.100.{n}, 203.0.113.7") for n in range(9)
+        ]
+        self.assertEqual(statuses[:8], [401] * 8)
+        self.assertEqual(statuses[8], 429)
+        self.assertEqual(self._login(self.PASSWORD, "192.0.2.1, 203.0.113.7"), 429)
+
+    def test_the_header_is_ignored_without_a_trusted_proxy(self):
+        with mock.patch.dict(os.environ, {"TRUSTED_PROXY_HOPS": "0"}):
+            statuses = [self._login("wrong-password", f"198.51.100.{n}") for n in range(9)]
+        self.assertEqual(statuses[8], 429)
+
+    def test_a_forwarded_port_does_not_make_a_new_client(self):
+        statuses = [
+            self._login("wrong-password", f"203.0.113.7:{40000 + n}") for n in range(9)
+        ]
+        self.assertEqual(statuses[8], 429)
+
+    def test_the_right_password_still_signs_in(self):
+        self.assertEqual(self._login(self.PASSWORD, "203.0.113.7"), 200)
 
 
 class TestApiTokens(unittest.TestCase):
