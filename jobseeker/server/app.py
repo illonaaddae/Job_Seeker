@@ -27,7 +27,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Pattern
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from ..models import ApplicationStatus, utcnow
 from ..pipeline import Pipeline
@@ -45,6 +45,8 @@ from .auth import (
 
 DASHBOARD_DIST = Path(__file__).resolve().parent.parent.parent / "dashboard" / "dist"
 
+LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
 Route = tuple[str, Pattern[str], Callable[..., Any]]
 
 
@@ -55,6 +57,33 @@ def _claude_usable() -> bool:
         return is_available()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _parse_authority(value: str) -> tuple[str, int | None] | None:
+    """Split a Host header into (hostname, port). None when it is malformed."""
+    value = (value or "").strip()
+    if not value or any(ch in value for ch in "/?#@ \\"):
+        return None
+    try:
+        parts = urlsplit(f"//{value}")
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return parts.hostname.lower(), port
+
+
+def allowed_hosts_from_env() -> frozenset[str]:
+    """Extra hostnames, beyond loopback, this server answers to (ALLOWED_HOSTS,
+    comma separated, for example the Azure FQDN)."""
+    raw = env.get("ALLOWED_HOSTS", "") or ""
+    names = set()
+    for entry in raw.split(","):
+        parsed = _parse_authority(entry)
+        if parsed:
+            names.add(parsed[0])
+    return frozenset(names)
 
 
 def _fingerprint(value: str) -> str:
@@ -640,6 +669,8 @@ class Handler(BaseHTTPRequestHandler):
     dist: Path
     throttle: LoginThrottle
     brand: str
+    allowed_hosts: frozenset[str] = frozenset()
+    enforce_host: bool = True
 
     @property
     def password_hash(self) -> str:
@@ -717,6 +748,48 @@ class Handler(BaseHTTPRequestHandler):
             attributes.append("Secure")
         return ("Set-Cookie", "; ".join(attributes))
 
+    # ----------------------------------------------------- request origin
+
+    def _host_allowed(self) -> bool:
+        """Reject requests addressed to a name this server does not own. Without
+        this, a DNS rebinding page could point its own hostname at 127.0.0.1 and
+        read the API as a same origin caller."""
+        if not self.enforce_host:
+            return True
+        parsed = _parse_authority(self.headers.get("Host", ""))
+        if parsed is None:
+            return False
+        name, port = parsed
+        if name in self.allowed_hosts:
+            return True
+        if name in LOOPBACK_NAMES:
+            bound_port = self.server.server_address[1]
+            return (port if port is not None else 80) == bound_port
+        return False
+
+    def _origin_allowed(self) -> bool:
+        """A browser sends Origin on every cross origin POST. If it is present
+        it must name this server, so another site cannot drive the API."""
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        parts = urlsplit(origin.strip())
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            return False
+        return parts.netloc.lower() == self.headers.get("Host", "").strip().lower()
+
+    def _is_json_request(self) -> bool:
+        """The media type must be exactly application/json. A substring match
+        would accept `text/plain; x=application/json`, which a browser sends
+        cross site without a CORS preflight."""
+        return self.headers.get_content_type() == "application/json"
+
+    def _reject_foreign_host(self) -> bool:
+        if self._host_allowed():
+            return False
+        self._send(HTTPStatus.MISDIRECTED_REQUEST, {"error": "unrecognised host"})
+        return True
+
     def _auth_required(self) -> bool:
         """Auth is off only when no password and no token are configured, which
         is the local development case. `serve()` refuses that combination on a
@@ -747,9 +820,10 @@ class Handler(BaseHTTPRequestHandler):
         return body if isinstance(body, dict) else None
 
     def _handle_login(self) -> None:
-        # Requiring a JSON content type blocks a cross site HTML form post,
-        # which together with SameSite=Lax covers CSRF for this surface.
-        if "application/json" not in self.headers.get("Content-Type", ""):
+        # Requiring a JSON content type forces a CORS preflight for any cross
+        # site request, which together with the Origin check and SameSite=Lax
+        # covers CSRF for this surface.
+        if not self._is_json_request():
             self._send(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON body"})
             return
 
@@ -801,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
         Requires the current password whenever one is set, so a borrowed laptop
         with an open session cannot be used to lock the owner out.
         """
-        if "application/json" not in self.headers.get("Content-Type", ""):
+        if not self._is_json_request():
             self._send(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON body"})
             return
 
@@ -893,6 +967,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        if self._reject_foreign_host():
+            return
         parsed = urlparse(self.path)
 
         document = re.match(r"^/api/files/(cv|letter)/(\d+)$", parsed.path)
@@ -935,6 +1011,11 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(parsed.path)
 
     def do_POST(self) -> None:  # noqa: N802
+        if self._reject_foreign_host():
+            return
+        if not self._origin_allowed():
+            self._send(HTTPStatus.FORBIDDEN, {"error": "cross origin request refused"})
+            return
         parsed = urlparse(self.path)
 
         if parsed.path == "/auth/login":
@@ -950,7 +1031,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorised():
             self._send(HTTPStatus.UNAUTHORIZED, {"error": "sign in required"})
             return
-        if "application/json" not in self.headers.get("Content-Type", ""):
+        if not self._is_json_request():
             self._send(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON body"})
             return
         body = self._json_body()
@@ -1057,8 +1138,15 @@ def session_secret(pipeline: Pipeline) -> str:
     return stored
 
 
-def build_handler(pipeline: Pipeline, token: str = "") -> type[Handler]:
+def build_handler(
+    pipeline: Pipeline,
+    token: str = "",
+    allowed_hosts: frozenset[str] = frozenset(),
+    enforce_host: bool = True,
+) -> type[Handler]:
     namespace = {
+        "allowed_hosts": allowed_hosts,
+        "enforce_host": enforce_host,
         "api": Api(pipeline),
         "token": token,
         "dist": DASHBOARD_DIST,
@@ -1093,7 +1181,17 @@ def serve(pipeline: Pipeline, host: str = "127.0.0.1", port: int = 8787) -> None
 
     reconcile_password(pipeline)
 
-    handler = build_handler(pipeline, token)
+    # On loopback the Host header is always checked, which blocks DNS rebinding.
+    # Behind a public ingress the external name is only known when configured,
+    # and sign in is mandatory there, so the check applies once ALLOWED_HOSTS
+    # names it.
+    allowed_hosts = allowed_hosts_from_env()
+    handler = build_handler(
+        pipeline,
+        token,
+        allowed_hosts=allowed_hosts,
+        enforce_host=not public or bool(allowed_hosts),
+    )
     httpd = ThreadingHTTPServer((host, port), handler)
     log.ok(f"JobSeeker listening on http://{host}:{port}")
     if password_hash:
