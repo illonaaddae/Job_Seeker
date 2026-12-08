@@ -48,13 +48,20 @@ def _gunzip(raw: bytes, limit: int) -> bytes | None:
     """Decompress gzip without ever producing more than `limit + 1` bytes.
 
     Returns None when the output would exceed `limit`, so a gzip bomb never
-    gets inflated in memory.
+    gets inflated in memory. Handles multi-member streams and raises EOFError
+    on a truncated one, as `gzip.decompress` does.
     """
-    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    out = decompressor.decompress(raw, limit + 1)
-    if len(out) > limit or decompressor.unconsumed_tail:
-        return None
-    return out
+    out = bytearray()
+    data = raw
+    while data:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out += decompressor.decompress(data, limit + 1 - len(out))
+        if len(out) > limit or decompressor.unconsumed_tail:
+            return None
+        if not decompressor.eof:
+            raise EOFError("compressed body ended before the end-of-stream marker")
+        data = decompressor.unused_data.lstrip(b"\0")
+    return bytes(out)
 
 
 @dataclass(slots=True)
@@ -123,8 +130,10 @@ def request(
             # Error bodies only feed the exception message, so truncate them.
             body = exc.read(MAX_ERROR_BODY_BYTES)
             try:
-                body = _gunzip(body, MAX_ERROR_BODY_BYTES) or body[:MAX_ERROR_BODY_BYTES]
-            except zlib.error:
+                inflated = _gunzip(body, MAX_ERROR_BODY_BYTES)
+                if inflated is not None:
+                    body = inflated
+            except (zlib.error, EOFError):
                 pass
             text = body.decode("utf-8", errors="replace")
             if exc.code in RETRY_STATUS and attempt < retries - 1:

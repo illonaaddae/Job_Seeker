@@ -46,6 +46,15 @@ class TestBodyLimits(unittest.TestCase):
         response = self._request(gzip.compress(b"hello"), {"Content-Encoding": "gzip"})
         self.assertEqual(response.text, "hello")
 
+    def test_multi_member_gzip_is_fully_decoded(self):
+        body = gzip.compress(b"hello ") + gzip.compress(b"world")
+        response = self._request(body, {"Content-Encoding": "gzip"})
+        self.assertEqual(response.text, "hello world")
+
+    def test_truncated_gzip_is_refused(self):
+        with self.assertRaises(EOFError):
+            self._request(gzip.compress(b"hello" * 1000)[:-12], {"Content-Encoding": "gzip"})
+
 
 class TestLinearParsing(unittest.TestCase):
     def assertFast(self, func, *args, limit: float = 1.0):
