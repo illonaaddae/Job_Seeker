@@ -7,7 +7,15 @@ import re
 import unicodedata
 from functools import lru_cache
 
-_TAG_RE = re.compile(r"<[^>]+>")
+# Tag patterns stop at the next `<` so an unclosed tag cannot make every later
+# `<` rescan the rest of the page, which is quadratic on hostile input.
+_TAG_RE = re.compile(r"<[^<>]+>")
+_LI_OPEN_RE = re.compile(r"(?i)<li\b[^<>]*>")
+_SCRIPT_STYLE_OPEN_RE = re.compile(r"(?i)<(script|style)\b[^<>]*>")
+_SCRIPT_STYLE_CLOSE_RE = {
+    "script": re.compile(r"(?i)</script\s*>"),
+    "style": re.compile(r"(?i)</style\s*>"),
+}
 _WS_RE = re.compile(r"[ \t ]+")
 _MULTI_NL_RE = re.compile(r"\n{3,}")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.\-]*")
@@ -26,6 +34,33 @@ STOPWORDS = frozenset(
 )
 
 
+def _drop_script_and_style(text: str) -> str:
+    """Remove <script> and <style> blocks in one forward pass.
+
+    An opening tag with no closing tag (often a literal `<script>` example in
+    the description) drops only the tag itself. Once a closing tag is known to
+    be missing it is never searched for again, which keeps the pass linear.
+    """
+    parts: list[str] = []
+    unclosed: set[str] = set()
+    pos = 0
+    while True:
+        opening = _SCRIPT_STYLE_OPEN_RE.search(text, pos)
+        if not opening:
+            parts.append(text[pos:])
+            break
+        parts.append(text[pos:opening.start()])
+        parts.append(" ")
+        kind = opening.group(1).lower()
+        closing = None
+        if kind not in unclosed:
+            closing = _SCRIPT_STYLE_CLOSE_RE[kind].search(text, opening.end())
+            if not closing:
+                unclosed.add(kind)
+        pos = closing.end() if closing else opening.end()
+    return "".join(parts)
+
+
 def strip_html(value: str) -> str:
     """Turn an HTML job description into readable plain text."""
     if not value:
@@ -36,10 +71,10 @@ def strip_html(value: str) -> str:
     # then unescape again to catch entities that were nested inside the markup.
     if "&lt;" in text or "&amp;" in text:
         text = html.unescape(text)
-    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
+    text = _drop_script_and_style(text)
     text = re.sub(r"(?i)<br\s*/?>", "\n", text)
     text = re.sub(r"(?i)</(p|div|li|h[1-6]|tr)>", "\n", text)
-    text = re.sub(r"(?i)<li[^>]*>", "\n- ", text)
+    text = _LI_OPEN_RE.sub("\n- ", text)
     text = _TAG_RE.sub(" ", text)
     text = html.unescape(text)
     text = _WS_RE.sub(" ", text)
