@@ -37,10 +37,12 @@ STOPWORDS = frozenset(
 def _drop_script_and_style(text: str) -> str:
     """Remove <script> and <style> blocks in one forward pass.
 
-    An unclosed block swallows the rest of the document, as a browser would,
-    so the scan never restarts from an earlier position.
+    An opening tag with no closing tag (often a literal `<script>` example in
+    the description) drops only the tag itself. Once a closing tag is known to
+    be missing it is never searched for again, which keeps the pass linear.
     """
     parts: list[str] = []
+    unclosed: set[str] = set()
     pos = 0
     while True:
         opening = _SCRIPT_STYLE_OPEN_RE.search(text, pos)
@@ -49,10 +51,13 @@ def _drop_script_and_style(text: str) -> str:
             break
         parts.append(text[pos:opening.start()])
         parts.append(" ")
-        closing = _SCRIPT_STYLE_CLOSE_RE[opening.group(1).lower()].search(text, opening.end())
-        if not closing:
-            break
-        pos = closing.end()
+        kind = opening.group(1).lower()
+        closing = None
+        if kind not in unclosed:
+            closing = _SCRIPT_STYLE_CLOSE_RE[kind].search(text, opening.end())
+            if not closing:
+                unclosed.add(kind)
+        pos = closing.end() if closing else opening.end()
     return "".join(parts)
 
 

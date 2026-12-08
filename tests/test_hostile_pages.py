@@ -74,6 +74,10 @@ class TestLinearParsing(unittest.TestCase):
         text = strip_html("<p>Keep</p><script type='x'>drop()</script ><style>.a{}</style>me")
         self.assertEqual(text, "Keep\nme")
 
+    def test_unclosed_script_example_keeps_the_rest(self):
+        text = strip_html("R&amp;D role. Know &lt;script&gt; tags. Must have Python.")
+        self.assertEqual(text, "R&D role. Know tags. Must have Python.")
+
     def test_og_tags_are_still_read(self):
         page = (
             '<meta property="og:title" content="Backend Engineer at Acme | Board">'
