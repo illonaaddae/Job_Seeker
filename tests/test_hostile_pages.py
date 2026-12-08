@@ -61,6 +61,13 @@ class TestBodyLimits(unittest.TestCase):
         response = self._request(body, {"Content-Encoding": "gzip"})
         self.assertEqual(response.text, "hello world")
 
+    def test_flood_of_gzip_members_is_refused_quickly(self):
+        body = gzip.compress(b"") * 90000
+        started = time.perf_counter()
+        with self.assertRaises(http.ResponseTooLarge):
+            self._request(body, {"Content-Encoding": "gzip"})
+        self.assertLess(time.perf_counter() - started, 1.0)
+
     def test_truncated_gzip_is_refused(self):
         with self.assertRaises(EOFError):
             self._request(gzip.compress(b"hello" * 1000)[:-12], {"Content-Encoding": "gzip"})

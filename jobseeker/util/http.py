@@ -28,6 +28,9 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_JSON_BYTES = 32 * 1024 * 1024
 MAX_ERROR_BODY_BYTES = 64 * 1024
+# Each gzip member re-copies the input that follows it, so a flood of tiny
+# members would be quadratic. Real servers send one.
+MAX_GZIP_MEMBERS = 16
 
 
 class HttpError(RuntimeError):
@@ -48,13 +51,17 @@ class ResponseTooLarge(RuntimeError):
 def _gunzip(raw: bytes, limit: int) -> bytes | None:
     """Decompress gzip without ever producing more than `limit + 1` bytes.
 
-    Returns None when the output would exceed `limit`, so a gzip bomb never
-    gets inflated in memory. Handles multi-member streams and raises EOFError
+    Returns None when the output would exceed `limit` or the stream has more
+    than MAX_GZIP_MEMBERS members, so a gzip bomb never gets inflated in memory. Handles multi-member streams and raises EOFError
     on a truncated one, as `gzip.decompress` does.
     """
     out = bytearray()
     data = raw
+    members = 0
     while data:
+        members += 1
+        if members > MAX_GZIP_MEMBERS:
+            return None
         decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
         out += decompressor.decompress(data, limit + 1 - len(out))
         if len(out) > limit or decompressor.unconsumed_tail:
