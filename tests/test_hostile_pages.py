@@ -2,7 +2,9 @@
 and every body must be capped before it is decoded."""
 
 import gzip
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest import mock
 
@@ -13,10 +15,13 @@ from jobseeker.util.text import strip_html
 
 
 class _FakeResponse:
-    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, body: bytes, headers: dict[str, str] | None = None, length: int | None = None
+    ) -> None:
         self._body = body
         self.status = 200
         self.headers = headers or {}
+        self.length = length
 
     def read(self, amount: int = -1) -> bytes:
         return self._body if amount < 0 else self._body[:amount]
@@ -29,9 +34,14 @@ class _FakeResponse:
 
 
 class TestBodyLimits(unittest.TestCase):
-    def _request(self, body: bytes, headers: dict[str, str] | None = None, **kwargs):
-        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(body, headers)):
+    def _request(self, body: bytes, headers: dict[str, str] | None = None, length=None, **kwargs):
+        fake = _FakeResponse(body, headers, length)
+        with mock.patch.object(http._OPENER, "open", return_value=fake):
             return http.request("GET", "https://example.com", retries=1, **kwargs)
+
+    def test_body_cut_short_is_refused(self):
+        with self.assertRaises(http.IncompleteRead):
+            self._request(b"partial", length=100)
 
     def test_oversized_body_is_refused(self):
         with self.assertRaises(http.ResponseTooLarge):
@@ -54,6 +64,42 @@ class TestBodyLimits(unittest.TestCase):
     def test_truncated_gzip_is_refused(self):
         with self.assertRaises(EOFError):
             self._request(gzip.compress(b"hello" * 1000)[:-12], {"Content-Encoding": "gzip"})
+
+    def test_redirect_body_is_not_drained_in_full(self):
+        sent = {"bytes": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/ok":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/ok")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                chunk = b"x" * 65536
+                try:
+                    while sent["bytes"] < 64 * 1024 * 1024:
+                        self.wfile.write(chunk)
+                        sent["bytes"] += len(chunk)
+                except OSError:
+                    pass
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/start"
+            self.assertEqual(http.request("GET", url, retries=1).text, "ok")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertLess(sent["bytes"], 16 * 1024 * 1024)
 
 
 class TestLinearParsing(unittest.TestCase):

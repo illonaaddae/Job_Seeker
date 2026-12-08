@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
+from http.client import IncompleteRead
 from typing import Any
 
 DEFAULT_TIMEOUT = 30
@@ -62,6 +63,21 @@ def _gunzip(raw: bytes, limit: int) -> bytes | None:
             raise EOFError("compressed body ended before the end-of-stream marker")
         data = decompressor.unused_data.lstrip(b"\0")
     return bytes(out)
+
+
+class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """urllib drains a redirect's body with an unbounded `read()` before it
+    follows the redirect. Cap that drain like any other error body."""
+
+    def http_error_302(self, req, fp, code, msg, headers):  # noqa: ANN001
+        drain = fp.read
+        fp.read = lambda *_: drain(MAX_ERROR_BODY_BYTES)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+_OPENER = urllib.request.build_opener(_BoundedRedirectHandler)
 
 
 @dataclass(slots=True)
@@ -116,10 +132,15 @@ def request(
     for attempt in range(retries):
         req = urllib.request.Request(url, data=data, headers=final_headers, method=method.upper())
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read(max_bytes + 1)
                 if len(raw) > max_bytes:
                     raise ResponseTooLarge(url, max_bytes)
+                # A sized read does not raise when the server closes early, so
+                # check what is still owed against Content-Length.
+                missing = getattr(resp, "length", None)
+                if missing:
+                    raise IncompleteRead(raw, missing)
                 if resp.headers.get("Content-Encoding") == "gzip":
                     inflated = _gunzip(raw, max_bytes)
                     if inflated is None:
