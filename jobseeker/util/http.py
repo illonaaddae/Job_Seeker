@@ -5,12 +5,12 @@ Exists so the whole engine stays dependency-free (`requests` not required).
 
 from __future__ import annotations
 
-import gzip
 import json
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +21,13 @@ DEFAULT_UA = (
 )
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
+# Scraped pages come from sites nobody vetted, so a body (compressed or not) is
+# capped before anything decodes or regex-scans it. API JSON gets more room
+# because some boards return every posting with its full description.
+MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_JSON_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BODY_BYTES = 64 * 1024
+
 
 class HttpError(RuntimeError):
     def __init__(self, status: int, url: str, body: str) -> None:
@@ -28,6 +35,26 @@ class HttpError(RuntimeError):
         self.status = status
         self.url = url
         self.body = body
+
+
+class ResponseTooLarge(RuntimeError):
+    def __init__(self, url: str, limit: int) -> None:
+        super().__init__(f"response from {url} exceeds {limit} bytes")
+        self.url = url
+        self.limit = limit
+
+
+def _gunzip(raw: bytes, limit: int) -> bytes | None:
+    """Decompress gzip without ever producing more than `limit + 1` bytes.
+
+    Returns None when the output would exceed `limit`, so a gzip bomb never
+    gets inflated in memory.
+    """
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = decompressor.decompress(raw, limit + 1)
+    if len(out) > limit or decompressor.unconsumed_tail:
+        return None
+    return out
 
 
 @dataclass(slots=True)
@@ -55,8 +82,13 @@ def request(
     timeout: int = DEFAULT_TIMEOUT,
     retries: int = 3,
     backoff: float = 1.5,
+    max_bytes: int = MAX_BODY_BYTES,
 ) -> Response:
-    """Perform an HTTP request, retrying transient failures with backoff."""
+    """Perform an HTTP request, retrying transient failures with backoff.
+
+    Raises ResponseTooLarge when the body, before or after gzip, exceeds
+    `max_bytes`.
+    """
     if params:
         query = urllib.parse.urlencode(
             {k: v for k, v in params.items() if v is not None}, doseq=True
@@ -78,15 +110,21 @@ def request(
         req = urllib.request.Request(url, data=data, headers=final_headers, method=method.upper())
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read()
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ResponseTooLarge(url, max_bytes)
                 if resp.headers.get("Content-Encoding") == "gzip":
-                    raw = gzip.decompress(raw)
+                    inflated = _gunzip(raw, max_bytes)
+                    if inflated is None:
+                        raise ResponseTooLarge(url, max_bytes)
+                    raw = inflated
                 return Response(resp.status, dict(resp.headers), raw)
         except urllib.error.HTTPError as exc:
-            body = exc.read()
+            # Error bodies only feed the exception message, so truncate them.
+            body = exc.read(MAX_ERROR_BODY_BYTES)
             try:
-                body = gzip.decompress(body)
-            except (OSError, EOFError):
+                body = _gunzip(body, MAX_ERROR_BODY_BYTES) or body[:MAX_ERROR_BODY_BYTES]
+            except zlib.error:
                 pass
             text = body.decode("utf-8", errors="replace")
             if exc.code in RETRY_STATUS and attempt < retries - 1:
@@ -104,10 +142,12 @@ def request(
 
 
 def get_json(url: str, **kwargs: Any) -> Any:
+    kwargs.setdefault("max_bytes", MAX_JSON_BYTES)
     return request("GET", url, **kwargs).json()
 
 
 def post_json(url: str, **kwargs: Any) -> Any:
+    kwargs.setdefault("max_bytes", MAX_JSON_BYTES)
     return request("POST", url, **kwargs).json()
 
 
