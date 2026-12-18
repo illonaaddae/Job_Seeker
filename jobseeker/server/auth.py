@@ -42,6 +42,10 @@ DEFAULT_SESSION_HOURS = 12
 MAX_ATTEMPTS = 8
 ATTEMPT_WINDOW_SECONDS = 900     # 15 minutes
 LOCKOUT_SECONDS = 900
+# Failures from every client together. A per client key can be multiplied by an
+# attacker with many addresses, so this bounds the total guessing rate.
+GLOBAL_MAX_ATTEMPTS = 25
+GLOBAL_LOCKOUT_SECONDS = 60      # doubles on each repeat, up to LOCKOUT_SECONDS
 
 
 def _b64encode(raw: bytes) -> str:
@@ -147,7 +151,8 @@ class _Attempts:
 
 
 class LoginThrottle:
-    """Per client failure counting with a lockout. In memory, which is correct
+    """Per client failure counting with a lockout, plus a global counter across
+    all clients whose lockout grows on each repeat. In memory, which is correct
     here: one replica, and a restart that clears it also clears any progress an
     attacker had made."""
 
@@ -156,26 +161,34 @@ class LoginThrottle:
         max_attempts: int = MAX_ATTEMPTS,
         window: int = ATTEMPT_WINDOW_SECONDS,
         lockout: int = LOCKOUT_SECONDS,
+        global_max_attempts: int = GLOBAL_MAX_ATTEMPTS,
+        global_lockout: int = GLOBAL_LOCKOUT_SECONDS,
     ) -> None:
         self.max_attempts = max_attempts
         self.window = window
         self.lockout = lockout
+        self.global_max_attempts = global_max_attempts
+        self.global_lockout = global_lockout
         self._clients: dict[str, _Attempts] = {}
+        self._global = _Attempts()
+        self._global_strikes = 0
         self._lock = threading.Lock()
 
     def locked_for(self, client: str) -> int:
         """Seconds remaining on a lockout, or 0 when the client may try."""
+        now = time.time()
         with self._lock:
+            until = self._global.locked_until
             record = self._clients.get(client)
-            if not record:
-                return 0
-            remaining = int(record.locked_until - time.time())
-            return max(0, remaining)
+            if record:
+                until = max(until, record.locked_until)
+            return max(0, int(until - now))
 
     def record_failure(self, client: str) -> int:
         """Count a failure. Returns how many attempts are left before lockout."""
         now = time.time()
         with self._lock:
+            self._record_global_failure(now)
             record = self._clients.setdefault(client, _Attempts())
             record.failures = [t for t in record.failures if now - t < self.window]
             record.failures.append(now)
@@ -183,7 +196,21 @@ class LoginThrottle:
                 record.locked_until = now + self.lockout
                 record.failures.clear()
                 return 0
+            if self._global.locked_until > now:
+                return 0
             return self.max_attempts - len(record.failures)
+
+    def _record_global_failure(self, now: float) -> None:
+        tracker = self._global
+        tracker.failures = [t for t in tracker.failures if now - t < self.window]
+        if not tracker.failures and tracker.locked_until <= now - self.window:
+            self._global_strikes = 0
+        tracker.failures.append(now)
+        if len(tracker.failures) >= self.global_max_attempts:
+            self._global_strikes += 1
+            delay = self.global_lockout * 2 ** (self._global_strikes - 1)
+            tracker.locked_until = now + min(delay, max(self.lockout, self.global_lockout))
+            tracker.failures.clear()
 
     def record_success(self, client: str) -> None:
         with self._lock:

@@ -19,8 +19,13 @@ from ..util import http, log
 from ..util.text import normalize
 from .finder import BLOCKED_LOCAL_PARTS, PREFERRED_LOCAL_PARTS, _is_sendable, _local_part
 
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-_MAILTO_RE = re.compile(r'mailto:([^"\'?>\s]+)', re.I)
+# Bounded to RFC length limits, and anchored to the start of a run, so a long
+# run of address characters with no `@` is scanned once instead of once per
+# character.
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,63}"
+)
+_MAILTO_RE = re.compile(r'mailto:([^"\'?>\s]{1,320})', re.I)
 
 # Pages that carry a hiring address, in the order worth trying.
 CANDIDATE_PATHS = (

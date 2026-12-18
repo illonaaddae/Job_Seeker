@@ -18,25 +18,42 @@ from ..util import http, log
 from ..util.text import strip_html, truncate
 from .base import SourceError, register
 
-_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-_OG_TITLE_RE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\'](.*?)["\']', re.I)
-_OG_SITE_RE = re.compile(r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\'](.*?)["\']', re.I)
+# Every pattern here is bounded and stops at the next `<`, so a page full of
+# unclosed <title> or <meta> tags is scanned in linear time.
+_TITLE_RE = re.compile(r"<title\b[^<>]{0,500}>([^<]{0,2000})</title\s*>", re.I)
+_META_TAG_RE = re.compile(r"<meta\b[^<>]{0,2000}>", re.I)
+_META_CONTENT_RE = re.compile(r'content=["\']([^"\']*)["\']', re.I)
+_OG_TITLE_RE = re.compile(r'property=["\']og:title["\']', re.I)
+_OG_SITE_RE = re.compile(r'property=["\']og:site_name["\']', re.I)
+
+
+def _meta_content(html: str, property_re: re.Pattern[str]) -> str | None:
+    """The `content` of the first <meta> tag whose property matches."""
+    for tag in _META_TAG_RE.finditer(html):
+        if property_re.search(tag.group(0)):
+            content = _META_CONTENT_RE.search(tag.group(0))
+            if content:
+                return content.group(1)
+    return None
 
 
 def _guess_company(html: str, url: str) -> str:
-    match = _OG_SITE_RE.search(html)
-    if match:
-        return match.group(1).strip()
+    site_name = _meta_content(html, _OG_SITE_RE)
+    if site_name:
+        return site_name.strip()
     host = urlparse(url).netloc.replace("www.", "")
     root = host.split(".")[0]
     return root.replace("-", " ").title()
 
 
 def _guess_title(html: str) -> str:
-    match = _OG_TITLE_RE.search(html) or _TITLE_RE.search(html)
-    if not match:
-        return "Untitled role"
-    title = strip_html(match.group(1)).strip()
+    raw = _meta_content(html, _OG_TITLE_RE)
+    if raw is None:
+        match = _TITLE_RE.search(html)
+        if not match:
+            return "Untitled role"
+        raw = match.group(1)
+    title = strip_html(raw).strip()
     # Page titles are usually "Role at Company | Board" — keep the role half.
     for separator in (" at ", " | ", " - ", " · "):
         if separator in title:
