@@ -1,3 +1,7 @@
 #!/usr/bin/env bash
 # Convenience wrapper: ./run discover  is the same as  python3 -m jobseeker discover
-exec python3 -m jobseeker "$@"
+# The add-on for company forms lives in .venv when it is installed there.
+here="$(cd "$(dirname "$0")" && pwd)"
+python=python3
+[ -x "$here/.venv/bin/python" ] && python="$here/.venv/bin/python"
+cd "$here" && exec "$python" -m jobseeker "$@"

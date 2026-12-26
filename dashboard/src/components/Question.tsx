@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { api } from "../api";
 import { plural } from "../lib/format";
 import type { OpenQuestion } from "../types";
+import { Select } from "./Select";
 import type { Notify } from "./Ui";
 
 /** The right control for the kind of question the form asked. */
@@ -44,18 +45,13 @@ export function AnswerField({
   }
   if (options.length > 6) {
     return (
-      <select
+      <Select
         id={id}
-        className="field"
         value={value}
-        aria-labelledby={`${id}-label`}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">Choose one</option>
-        {options.map((option) => (
-          <option key={option}>{option}</option>
-        ))}
-      </select>
+        labelledBy={`${id}-label`}
+        options={options.map((option) => ({ value: option, label: option }))}
+        onChange={onChange}
+      />
     );
   }
   if (options.length) {

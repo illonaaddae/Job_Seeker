@@ -291,7 +291,7 @@ class Api:
                 "label": "Filling in application forms",
                 "ready": forms_available()[0],
                 "unlocks": "Applying on Greenhouse, Lever and Ashby pages without you",
-                "how": "Run: python3 -m pip install -r requirements-apply.txt",
+                "how": "In the JobSeeker folder, run: python3 -m venv .venv && .venv/bin/pip install -r requirements-apply.txt and start it again with ./run serve",
             },
             {
                 "key": "live",

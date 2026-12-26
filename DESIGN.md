@@ -46,13 +46,15 @@ Status is a dot next to words. The words carry the meaning.
 ## Shape
 
 Cards 20px, buttons and inputs 12px. One small shadow on cards in light, none in
-dark. Only the side panel, the menu and toasts float.
+dark. Only the side panel, the menu, open dropdowns and toasts float.
 
 ## Patterns
 
 - **Shell.** Side navigation from 861px, five tabs at the bottom below that.
 - **Tables.** A solid `--deep` head at 17px. Pages of 10, 25, 50 or 100 rows, and
   the choice is remembered. On a phone each row stacks and the head goes away.
+- **Dropdowns** use `Select`, never a native `<select>`. The list is 44px rows, opens
+  up when there is no room below, and works from the keyboard like a native one.
 - **Side panel.** A native `<dialog>`. Matches shows the job beside the list
   instead when there is room (1061px).
 - **One main button** in a group. Destructive choices offer Undo where possible.
@@ -67,6 +69,7 @@ names, status codes or setting names, except on the one line that has to be type
 
 ## Access
 
-WCAG 2.2 AA in both themes. Targets are 44px. Focus is a 3px `--brand` ring.
+WCAG 2.2 AA in both themes. Targets are 44px. Focus is a 3px `--brand` ring,
+except on inputs and dropdowns, where the edge itself becomes 2px `--brand`.
 Changing screens moves focus to the page title. Motion is short and stops for
 `prefers-reduced-motion`. No sideways scrolling at 390px.

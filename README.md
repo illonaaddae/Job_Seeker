@@ -21,6 +21,8 @@ Python · React + TypeScript dashboard · SQLite · runs on your own computer
                per signal    CV + email  rule         or an email         it stops      updates
 ```
 
+Greenhouse, Lever and Ashby list everything a company has open, so a job that drops off the list is closed, along with any application for it that has not gone out. If the job comes back, so does the application, as a draft that has to be approved again.
+
 One command runs a stage. The dashboard runs the same stages behind a button, on the same guardrails.
 
 ```bash
@@ -130,7 +132,8 @@ Sends are paced 35 to 75 seconds apart. Follow ups run twice, six and fourteen d
 With the add-on installed, JobSeeker opens Greenhouse, Lever and Ashby forms in Google Chrome on your computer, with its own browser profile, and fills them in.
 
 ```bash
-python3 -m pip install -r requirements-apply.txt
+python3 -m venv .venv && .venv/bin/pip install -r requirements-apply.txt
+                        # once. ./run finds it there by itself
 ./run apply             # opens each approved form, reads it, tells you what is missing. Types nothing
 ./run apply --live      # fills in and submits, within every limit
 ```

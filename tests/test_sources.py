@@ -1,7 +1,9 @@
 """Source adapters parse other people's JSON, which changes without warning."""
 
 import unittest
+from unittest import mock
 
+from jobseeker.sources import ashby, greenhouse, lever
 from jobseeker.sources.ashby import _to_job as ashby_job
 from jobseeker.sources.base import dedupe
 from jobseeker.sources.greenhouse import _to_job as greenhouse_job
@@ -66,6 +68,26 @@ class TestDedupe(unittest.TestCase):
             Job(title="Backend Engineer", company_name="Acme", source="lever", external_id="3"),
         ]
         self.assertEqual(len(dedupe(jobs)), 2)
+
+
+class TestUnreadBoards(unittest.TestCase):
+    """A board that did not come back whole says so, so none of its jobs close."""
+
+    def test_each_source_names_its_failed_empty_and_partly_read_boards(self):
+        good, bad = {"id": 1, "title": "Engineer", "text": "Engineer"}, {"id": 2, "title": None, "text": None}
+        for source, argument in ((greenhouse, "boards"), (lever, "companies"), (ashby, "boards")):
+            def reply(url, **_):
+                rows = {"down": OSError("down"), "empty": [], "partly": [good, bad], "whole": [good]}[
+                    next(k for k in ("down", "empty", "partly", "whole") if k in url)
+                ]
+                if isinstance(rows, Exception):
+                    raise rows
+                return rows if source is lever else {"jobs": rows}
+            with self.subTest(source.__name__), mock.patch.object(source.http, "get_json", side_effect=reply):
+                unread: set[str] = set()
+                jobs = source.fetch(**{argument: ["down", "empty", "partly", "whole"]}, unread=unread)
+                self.assertEqual(unread, {"down", "empty", "partly"})
+                self.assertEqual(len(jobs), 2)
 
 
 if __name__ == "__main__":

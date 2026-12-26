@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { Select } from "../components/Select";
 import { Facts, PageHead, type Notify } from "../components/Ui";
 import { plural, when } from "../lib/format";
 import { href } from "../lib/router";
@@ -230,24 +231,18 @@ export function Autopilot({
               aria-describedby="score-note"
               onChange={(event) => moveScore(Number(event.target.value))}
             />
-            <label className="lab" htmlFor="cap">
+            <span id="cap-label" className="lab">
               Most applications in a day
-            </label>
-            <select
-              id="cap"
-              className="field max-w-40"
-              value={rules.daily_limit}
-              onChange={(event) =>
-                void save(
-                  { daily_limit: Number(event.target.value) },
-                  `At most ${event.target.value} a day`,
-                )
+            </span>
+            <Select
+              className="max-w-40"
+              value={String(rules.daily_limit)}
+              labelledBy="cap-label"
+              options={caps.map((cap) => ({ value: String(cap), label: String(cap) }))}
+              onChange={(cap) =>
+                void save({ daily_limit: Number(cap) }, `At most ${cap} a day`)
               }
-            >
-              {caps.map((cap) => (
-                <option key={cap}>{cap}</option>
-              ))}
-            </select>
+            />
           </section>
           <section className="card">
             <h2>What it will never do</h2>

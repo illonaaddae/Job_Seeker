@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from . import autopilot as autopilot_module
 from . import sources as source_pkg
-from .apply.sites import form_url
+from .apply.sites import HOSTS, form_url
 from .apply.stage import ApplyStage, midnight, stuck_before
 from .config import Settings
 from .db import EVERY, Database
@@ -99,6 +99,7 @@ class Pipeline:
         keywords = keywords or self.persona.targeting.get("roles", [])[:6]
 
         collected: list[Job] = []
+        unread: dict[str, set[str]] = {}
         for name in names:
             try:
                 fetch = get_source(name)
@@ -107,6 +108,8 @@ class Pipeline:
                 continue
 
             kwargs: dict[str, Any] = dict(extra or {})
+            if name in HOSTS:
+                kwargs["unread"] = unread.setdefault(name, set())
             if name in {"greenhouse", "ashby"}:
                 kwargs.setdefault("boards", boards.get(name, []))
             elif name == "lever":
@@ -135,6 +138,17 @@ class Pipeline:
             job.company_id = company_id
             _, was_new = self.db.upsert_job(job)
             new_count += int(was_new)
+
+        # These three list everything a company has open. A board that came back
+        # empty, in part or not at all may only be having a bad day, so its jobs stay.
+        listed: dict[tuple[str, str], set[str]] = {}
+        for job in collected:
+            if job.source in HOSTS and job.company_name:
+                listed.setdefault((job.source, job.company_name), set()).add(job.external_id)
+        result.counts["closed"] = sum(
+            self.db.close_missing_jobs(source, company, ids, unread.get(source, set()))
+            for (source, company), ids in listed.items()
+        )
 
         result.counts["fetched"] = len(collected)
         result.counts["new"] = new_count
