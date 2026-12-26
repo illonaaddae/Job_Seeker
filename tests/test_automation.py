@@ -98,12 +98,12 @@ class TestWriterFallback(unittest.TestCase):
     def setUp(self):
         import os
 
-        from jobseeker.llm import anthropic as anthropic_module
+        from jobseeker.llm import provider
 
-        self.module = anthropic_module
+        self.module = provider
         self.previous = os.environ.get("ANTHROPIC_API_KEY")
         os.environ["ANTHROPIC_API_KEY"] = "sk-ant-deliberately-invalid"
-        anthropic_module._API_UNUSABLE[0] = False
+        provider.reset()
 
     def tearDown(self):
         import os
@@ -112,7 +112,7 @@ class TestWriterFallback(unittest.TestCase):
             os.environ.pop("ANTHROPIC_API_KEY", None)
         else:
             os.environ["ANTHROPIC_API_KEY"] = self.previous
-        self.module._API_UNUSABLE[0] = False
+        self.module.reset()
 
     def test_an_unusable_key_falls_back_to_the_template(self):
         from jobseeker.llm import get_writer
@@ -132,15 +132,15 @@ class TestWriterFallback(unittest.TestCase):
 
     def test_a_permanent_failure_is_remembered(self):
         self.assertFalse(
-            self.module.mark_unusable_if_permanent(RuntimeError("temporary network blip"))
+            self.module.mark_unusable_if_permanent("claude", RuntimeError("temporary network blip"))
         )
-        self.assertTrue(self.module.is_available())
+        self.assertTrue(self.module.is_available("claude"))
         self.assertTrue(
             self.module.mark_unusable_if_permanent(
-                RuntimeError("Your credit balance is too low to access the Anthropic API")
+                "claude", RuntimeError("Your credit balance is too low to access the Anthropic API")
             )
         )
-        self.assertFalse(self.module.is_available())
+        self.assertFalse(self.module.is_available("claude"))
 
 
 class TestDigest(unittest.TestCase):

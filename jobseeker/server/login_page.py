@@ -16,127 +16,83 @@ LOGIN_HTML = """<!doctype html>
 <meta name="color-scheme" content="light dark" />
 <meta name="robots" content="noindex, nofollow" />
 <title>Sign in · JobSeeker</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235E6AD2'/><path d='M9 20l4-9 3 6 2-3 5 6' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><rect width='36' height='36' rx='11' fill='%234a2140'/><path d='M10 23.5 15 18.5l3.500 2.5 5-7M19.5 13.5h5v5' stroke='%23f6b196' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
 <style>
-  /* The same self hosted face the dashboard uses, so signing in and using the
-     app do not feel like two different products. One family only: the display
-     face this page used to load was dropped from the design system, and a
-     stylesheet that keeps asking for it ships a 404 on the first screen. */
+  /* The dashboard's own face and tokens, so signing in and using the app feel
+     like one product. See DESIGN.md. */
   @font-face {
-    font-family: "Inter var";
-    src: url("/fonts/Inter.woff2") format("woff2");
-    font-weight: 100 900;
-    font-display: swap;
+    font-family: "Figtree"; src: url("/fonts/Figtree.woff2") format("woff2");
+    font-weight: 300 900; font-display: swap;
   }
-  /* Dark is the primary theme, so it is the default here and light is the
-     override. These values are the dashboard's own tokens; see DESIGN.md. */
   :root {
-    --canvas: #010102; --surface: #0f1011; --surface-2: #141516; --surface-3: #18191a;
-    --line: #23252a; --line-strong: #34343a;
-    --ink: #f7f8f8; --ink-2: #d0d6e0; --muted: #8a8f98;
-    --accent: #5e6ad2; --accent-hover: #828fff; --accent-focus: #5e69d1; --accent-ink: #ffffff;
-    --danger: #eb5757;
-    --edge: inset 0 1px 0 rgb(255 255 255 / .04);
-    --shadow: 0 6px 12px -6px rgb(0 0 0 / .5), 0 24px 48px -24px rgb(0 0 0 / .8);
+    color-scheme: light;
+    --bg: #f6f4f5; --card: #ffffff; --tint: #f5eef2; --line: #e6e1e4; --field: #8b8087;
+    --ink: #1b1518; --soft: #645a60; --brand: #4a2140; --brand-2: #623055; --on: #ffffff;
+    --deep: #4a2140; --spark: #f6b196; --bad: #b42318;
   }
-  @media (prefers-color-scheme: light) {
+  @media (prefers-color-scheme: dark) {
     :root {
-      --canvas: #f1f2f4; --surface: #ffffff; --surface-2: #f7f8f9; --surface-3: #edeef1;
-      --line: #dcdee3; --line-strong: #c8cbd2;
-      --ink: #131416; --ink-2: #3b3f45; --muted: #64696e;
-      --accent: #5e6ad2; --accent-hover: #4d59c4; --accent-focus: #5e69d1; --accent-ink: #ffffff;
-      --danger: #bf2a2a;
-      --edge: inset 0 1px 0 rgb(255 255 255 / .7);
-      --shadow: 0 6px 12px -6px rgb(16 20 25 / .14), 0 18px 36px -18px rgb(16 20 25 / .22);
+      color-scheme: dark;
+      --bg: #141113; --card: #1f1a1d; --tint: #2c2429; --line: #373034;
+      --ink: #f5eff2; --soft: #b8abb2; --brand: #f4b196; --brand-2: #ffc6b0; --on: #24131f;
+      --deep: #3a1c33; --bad: #ff9a8f;
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; min-height: 100vh; display: grid; place-items: center;
-    padding: 24px; background: var(--canvas); color: var(--ink);
-    font-family: "Inter var", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-    font-size: 14px; line-height: 1.5; letter-spacing: -0.006em;
-    -webkit-font-smoothing: antialiased;
+    margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 16px;
+    background: var(--bg); color: var(--ink);
+    font: 16px/1.5 "Figtree", system-ui, sans-serif;
   }
-  ::selection { background: color-mix(in oklab, var(--accent) 34%, transparent); color: var(--ink); }
-  * { caret-color: var(--accent); }
-  /* Depth is the surface ladder and a hairline, the way it is everywhere else
-     in this product. No accent wash: the accent is spent on the one action. */
   main {
-    position: relative; width: 100%; max-width: 360px;
-    background: var(--surface); border: 1px solid var(--line);
-    border-radius: 12px; box-shadow: var(--shadow), var(--edge); padding: 24px 22px 20px;
+    width: 100%; max-width: 420px; padding: 28px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; }
-  .brand h1 { font-size: 14px; font-weight: 600; letter-spacing: -0.018em; margin: 0; }
-  .brand p { margin: 1px 0 0; font-size: 11px; color: var(--muted); }
-  h2 { font-size: 22px; font-weight: 620; letter-spacing: -0.021em; margin: 0 0 6px; }
-  .lede { margin: 0 0 20px; font-size: 13px; line-height: 1.55; color: var(--muted); }
-  label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
-  .field { position: relative; display: flex; align-items: center; }
-  .reveal {
-    position: absolute; right: 4px; width: 28px; height: 28px; padding: 0;
-    display: grid; place-items: center; margin: 0;
-    background: transparent; border: 0; border-radius: 8px;
-    color: var(--muted); cursor: pointer;
-  }
-  .reveal:hover { color: var(--ink); background: var(--surface-3); }
-  input {
-    width: 100%; height: 36px; padding: 0 38px 0 10px; font-size: 14px; color: var(--ink);
-    background: var(--surface-2); border: 1px solid var(--line);
-    border-radius: 8px; outline: none; transition: border-color .14s;
-  }
-  input::placeholder { color: var(--muted); }
-  input:hover { border-color: var(--line-strong); }
-  /* The one focus treatment this product uses: a 2px accent ring at half
-     strength, following the element's own corners. */
-  input:focus, button:focus-visible, .reveal:focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--accent-focus) 55%, transparent);
-    outline-offset: 1px; border-color: var(--line-strong);
-  }
-  button[type="submit"] {
-    width: 100%; min-height: 32px; margin-top: 14px; border: 1px solid transparent;
-    border-radius: 8px; background: var(--accent); color: var(--accent-ink);
-    font-family: inherit; font-size: 13px; font-weight: 510; cursor: pointer;
-    transition: background-color .14s;
-  }
-  button[type="submit"]:hover:not(:disabled) { background: var(--accent-hover); }
-  button[type="submit"]:active:not(:disabled) { background: var(--accent-focus); }
-  /* Desaturate rather than fade: a faded label falls below readable contrast. */
-  button[type="submit"]:disabled {
-    background: var(--surface-3); color: var(--muted); cursor: not-allowed;
-  }
-  /* A hairline in the danger hue, not a filled block: the same alert grammar
-     the dashboard uses. */
-  .error {
-    display: none; margin-top: 14px; padding: 8px 10px; border-radius: 8px;
-    background: var(--surface-2);
-    border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--line));
-    color: var(--ink-2); font-size: 13px; line-height: 1.45;
-  }
-  .error.show { display: block; }
-  .foot { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
-          font-size: 11px; line-height: 1.5; color: var(--muted); }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 0 0 28px; font-weight: 700; font-size: 18px; }
   svg.logo { flex: none; }
+  h1 { font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 8px; }
+  .lede { margin: 0 0 24px; color: var(--soft); }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .field { position: relative; }
+  .reveal {
+    position: absolute; right: 2px; top: 2px; width: 44px; height: 44px; padding: 0;
+    display: grid; place-items: center; background: none; border: 0; border-radius: 10px;
+    color: var(--soft); cursor: pointer;
+  }
+  .reveal:hover { color: var(--ink); background: var(--tint); }
+  input {
+    width: 100%; height: 48px; padding: 0 50px 0 14px; font: inherit; color: var(--ink);
+    background: var(--card); border: 1px solid var(--field); border-radius: 12px;
+  }
+  :focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+  button[type="submit"] {
+    width: 100%; min-height: 48px; margin-top: 16px; border: 0; border-radius: 12px;
+    background: var(--brand); color: var(--on); font: 600 16px/1 "Figtree", system-ui, sans-serif;
+    cursor: pointer; transition: background-color .15s;
+  }
+  button[type="submit"]:hover:not(:disabled) { background: var(--brand-2); }
+  button[type="submit"]:disabled { background: var(--tint); color: var(--soft); cursor: not-allowed; }
+  .error { display: none; margin-top: 16px; color: var(--bad); font-weight: 600; }
+  .error.show { display: block; }
+  .foot { margin: 24px 0 0; padding-top: 18px; border-top: 1px solid var(--line);
+          font-size: 14px; color: var(--soft); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <main>
-  <div class="brand">
-    <svg class="logo" width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--accent)" />
-      <path d="M8.5 20.5 12.5 11l3.2 6.2 2.1-3.1 5.7 6.4" stroke="var(--accent-ink)"
-            stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+  <p class="brand">
+    <svg class="logo" width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <rect width="36" height="36" rx="11" fill="var(--deep)" />
+      <path d="M10 23.5 15 18.5l3.500 2.5 5-7M19.5 13.5h5v5" stroke="var(--spark)" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-    <div>
-      <h1>JobSeeker</h1>
-      <p>__BRAND__</p>
-    </div>
-  </div>
+    JobSeeker
+  </p>
 
-  <h2>Sign in</h2>
+  <h1>Sign in</h1>
   <p class="lede">
-    This dashboard can send email on your behalf, so it is not open to the internet.
+    JobSeeker applies for jobs and sends email as you, so it is locked.
   </p>
 
   <form id="form" autocomplete="on">
@@ -145,7 +101,7 @@ LOGIN_HTML = """<!doctype html>
       <input id="password" name="password" type="password" autocomplete="current-password"
              autofocus required />
       <button type="button" class="reveal" id="reveal" aria-label="Show password"
-              aria-pressed="false" tabindex="-1">
+              aria-pressed="false">
         <svg id="eye" width="17" height="17" viewBox="0 0 24 24" fill="none"
              stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
              stroke-linejoin="round" aria-hidden="true">
@@ -162,7 +118,7 @@ LOGIN_HTML = """<!doctype html>
   <p class="foot">
     Forgotten it? Reset it from the machine with <code>./run set-password</code>.
     There is no reset by email, by design. Once you are in, you can change it
-    under Profile.
+    under Settings.
   </p>
 </main>
 
@@ -234,7 +190,3 @@ LOGIN_HTML = """<!doctype html>
 </body>
 </html>
 """
-
-
-def render(brand: str = "application engine") -> bytes:
-    return LOGIN_HTML.replace("__BRAND__", brand).encode("utf-8")

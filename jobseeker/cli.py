@@ -7,6 +7,10 @@
     jobseeker draft               write letters and CVs for the best matches
     jobseeker approve <id...>     the human gate before anything is sent
     jobseeker send                send approved applications (dry run unless --live)
+    jobseeker apply               fill in companies' own forms (reads them only unless --live)
+    jobseeker questions           answer what those forms asked
+    jobseeker autopilot           how much may happen without you
+    jobseeker schedule            run the daily cycle by itself on this Mac
     jobseeker followup            send scheduled follow ups
     jobseeker replies             read the inbox and update statuses
     jobseeker prospect "<query>"  cold outreach to companies with no public board
@@ -24,10 +28,12 @@ import argparse
 import json
 import sys
 import textwrap
+from pathlib import Path
 from typing import Any
 
+from . import autopilot, schedule
 from .config import Settings
-from .models import ApplicationStatus, JobStatus
+from .models import ApplicationStatus, Channel, JobStatus
 from .pipeline import Pipeline
 from .util import log
 
@@ -186,10 +192,12 @@ def cmd_send(pipeline: Pipeline, args: argparse.Namespace) -> Any:
             return None
         if not args.yes:
             queued = len(
-                pipeline.db.list_applications(status=ApplicationStatus.APPROVED, limit=500)
+                pipeline.db.list_applications(
+                    status=ApplicationStatus.APPROVED, channel=Channel.EMAIL, limit=500
+                )
             )
             log.warn(
-                f"About to send real email to up to {min(queued, args.limit or pipeline.settings.daily_send_cap)} "
+                f"About to send real email to up to {min(queued, args.limit or pipeline.autopilot.daily_limit)} "
                 f"recipients as {pipeline.mailer.sender_email}. This cannot be undone."
             )
             answer = input("Type SEND to continue: ").strip()
@@ -197,6 +205,90 @@ def cmd_send(pipeline: Pipeline, args: argparse.Namespace) -> Any:
                 log.info("cancelled")
                 return None
     return pipeline.send(limit=args.limit, dry_run=dry_run)
+
+
+def cmd_apply(pipeline: Pipeline, args: argparse.Namespace) -> Any:
+    if args.finish:
+        return pipeline.forms.finish(args.finish)
+    if args.live:
+        refusal = pipeline.forms.refusal()
+        if refusal:
+            log.error(f"Applying is refused: {refusal}")
+            return None
+        if not args.yes:
+            log.warn(
+                f"About to submit up to {args.limit or pipeline.autopilot.daily_limit} real "
+                f"applications as {pipeline.persona.name}. This cannot be undone."
+            )
+            if input("Type APPLY to continue: ").strip() != "APPLY":
+                log.info("cancelled")
+                return None
+    return pipeline.apply(limit=args.limit, dry_run=not args.live)
+
+
+def cmd_questions(pipeline: Pipeline, args: argparse.Namespace) -> Any:
+    """Answer what forms asked, one question at a time."""
+    stage = pipeline.forms
+    waiting = stage.questions()
+    if not waiting:
+        log.ok("no form is waiting for an answer")
+        return None
+    for q in waiting:
+        print(f"\n{q['label']}")
+        print(f"  asked by {', '.join(sorted({f['company'] for f in q['for']}))}")
+        for number, option in enumerate(q["options"], start=1):
+            print(f"  {number}. {option}")
+        given = input("  answer, or Enter to skip: ").strip()
+        if not given:
+            continue
+        if q["options"] and given.isdigit() and 1 <= int(given) <= len(q["options"]):
+            given = q["options"][int(given) - 1]
+        reuse = q["reusable"] and input("  use it on every form? [Y/n] ").strip().lower() != "n"
+        try:
+            outcome = stage.answer(q["id"], given, reuse)
+        except ValueError as exc:
+            log.error(str(exc))
+            continue
+        log.ok(f"saved, {outcome['released']} application(s) ready to go")
+    return None
+
+
+def cmd_autopilot(pipeline: Pipeline, args: argparse.Namespace) -> Any:
+    changes: dict[str, Any] = {}
+    for flag, name in (("apply_online", "apply_online"), ("accept_privacy", "accept_privacy")):
+        value = getattr(args, flag)
+        if value is not None:
+            changes[name] = value == "on"
+    if args.pause or args.resume:
+        changes["paused"] = args.pause
+    if args.score is not None:
+        changes["auto_approve_score"] = args.score
+    if args.daily_limit is not None:
+        changes["daily_limit"] = args.daily_limit
+    rules = (
+        autopilot.save(pipeline.db, pipeline.settings, changes) if changes else pipeline.autopilot
+    )
+    if args.json:
+        print(json.dumps(rules.to_dict()))
+        return None
+    for name, value in rules.to_dict().items():
+        print(f"  {name.replace('_', ' '):<20} {value}")
+    refusal = pipeline.forms.refusal()
+    print(f"\n  {'ready to apply on its own' if not refusal else 'not applying: ' + refusal}")
+    return None
+
+
+def cmd_schedule(pipeline: Pipeline, args: argparse.Namespace) -> Any:
+    if args.action == "install":
+        path = schedule.install(args.at, Path.cwd(), weekends=args.weekends)
+        log.ok(f"JobSeeker will run at {args.at} {'every day' if args.weekends else 'on weekdays'}")
+        log.dim(f"{path}, log in generated/daily.log")
+    elif args.action == "remove":
+        log.ok("schedule removed" if schedule.remove() else "there was no schedule")
+    else:
+        now = schedule.status()
+        log.info(f"runs at {now['at']} from {now['folder']}" if now["installed"] else "not scheduled")
+    return None
 
 
 def cmd_followup(pipeline: Pipeline, args: argparse.Namespace) -> Any:
@@ -473,7 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--job-id", type=int)
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--min-score", type=float)
-    p.add_argument("--writer", choices=["auto", "claude", "template"])
+    p.add_argument("--writer", choices=["auto", "openai", "claude", "template"])
     p.set_defaults(func=cmd_draft)
 
     p = sub.add_parser("approve", help="approve drafts for sending")
@@ -486,6 +578,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     p.add_argument("--limit", type=int)
     p.set_defaults(func=cmd_send)
+
+    p = sub.add_parser("apply", help="fill in and submit companies' own application forms")
+    p.add_argument("--live", action="store_true", help="really submit (default only reads the forms)")
+    p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--finish", type=int, metavar="APPLICATION_ID",
+                   help="open one form filled in, for you to check and submit")
+    p.set_defaults(func=cmd_apply)
+
+    p = sub.add_parser("questions", help="answer what the forms asked")
+    p.set_defaults(func=cmd_questions)
+
+    p = sub.add_parser("autopilot", help="how much may happen without you")
+    p.add_argument("--apply-online", choices=["on", "off"])
+    p.add_argument("--accept-privacy", choices=["on", "off"],
+                   help="tick required privacy notices for you")
+    p.add_argument("--score", type=int, help="approve matches at or above this, 0 for never")
+    p.add_argument("--daily-limit", type=int)
+    pausing = p.add_mutually_exclusive_group()
+    pausing.add_argument("--pause", action="store_true")
+    pausing.add_argument("--resume", action="store_true")
+    p.set_defaults(func=cmd_autopilot)
+
+    p = sub.add_parser("schedule", help="run the daily cycle by itself on this Mac")
+    p.add_argument("action", choices=["install", "remove", "status"])
+    p.add_argument("--at", default="09:00", help="local time, such as 09:00")
+    p.add_argument("--weekends", action="store_true", help="also on Saturday and Sunday")
+    p.set_defaults(func=cmd_schedule)
 
     p = sub.add_parser("followup", help="send scheduled follow ups")
     p.add_argument("--live", action="store_true")

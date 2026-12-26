@@ -29,7 +29,12 @@ from pathlib import Path
 from typing import Any, Callable, Pattern
 from urllib.parse import parse_qs, urlparse, urlsplit
 
-from ..models import ApplicationStatus, utcnow
+from .. import autopilot, schedule
+from ..apply.browser import available as forms_available
+from ..apply.stage import midnight, stuck_before
+from ..llm import answers as answer_bank
+from ..llm import credit, provider
+from ..models import ApplicationStatus, Channel, Event, FormState, Job, Reply, utcnow
 from ..pipeline import Pipeline
 from ..util import env, log
 from . import login_page
@@ -50,15 +55,6 @@ DEFAULT_TRUSTED_PROXY_HOPS = 1
 LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 
 Route = tuple[str, Pattern[str], Callable[..., Any]]
-
-
-def _claude_usable() -> bool:
-    try:
-        from ..llm.anthropic import is_available
-
-        return is_available()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _parse_authority(value: str) -> tuple[str, int | None] | None:
@@ -115,6 +111,25 @@ class ApiError(Exception):
         self.status = status
 
 
+def _page(query: dict[str, list[str]], default: int) -> tuple[int, int]:
+    """(limit, offset) from a request, refused when they are not sensible numbers."""
+    try:
+        limit = int((query.get("limit") or [str(default)])[0])
+        offset = int((query.get("offset") or ["0"])[0])
+    except ValueError as exc:
+        raise ApiError("limit and offset must be whole numbers") from exc
+    if limit < 1 or offset < 0:
+        raise ApiError("limit must be 1 or more, and offset 0 or more")
+    return min(limit, 200), offset
+
+
+def _summary(job: Job) -> dict[str, Any]:
+    """A job for a list. The posting text is long and only the job page shows it."""
+    data = job.to_dict()
+    data.pop("description", None)
+    return data
+
+
 class Api:
     """Route table. Handlers return plain data and the handler serialises it."""
 
@@ -138,6 +153,7 @@ class Api:
             ("GET", re.compile(r"^/api/applications$"), self.applications),
             ("GET", re.compile(r"^/api/events$"), self.events),
             ("GET", re.compile(r"^/api/replies$"), self.replies),
+            ("POST", re.compile(r"^/api/replies/(?P<reply_id>\d+)$"), self.reply_action),
             ("GET", re.compile(r"^/api/followups$"), self.followups),
             ("GET", re.compile(r"^/api/run/status$"), self.task_status),
             ("GET", re.compile(r"^/api/jobs/(?P<job_id>\d+)/apply-pack$"), self.apply_pack),
@@ -148,6 +164,17 @@ class Api:
             ("POST", re.compile(r"^/api/applications/(?P<app_id>\d+)/status$"), self.set_app_status),
             ("POST", re.compile(r"^/api/run/(?P<stage>[a-z_]+)$"), self.run_stage),
             ("POST", re.compile(r"^/api/jobs/import$"), self.import_url),
+            ("GET", re.compile(r"^/api/today$"), self.today),
+            ("GET", re.compile(r"^/api/autopilot$"), self.autopilot),
+            ("POST", re.compile(r"^/api/autopilot$"), self.set_autopilot),
+            ("GET", re.compile(r"^/api/credit$"), self.credit),
+            ("POST", re.compile(r"^/api/credit$"), self.set_credit),
+            ("GET", re.compile(r"^/api/questions$"), self.questions),
+            ("POST", re.compile(r"^/api/questions/(?P<question_id>\d+)$"), self.answer_question),
+            ("POST", re.compile(r"^/api/questions/forget$"), self.forget_answer),
+            ("POST", re.compile(r"^/api/applications/(?P<app_id>\d+)/form$"), self.form_action),
+            ("GET", re.compile(r"^/api/answers$"), self.answers),
+            ("POST", re.compile(r"^/api/answers$"), self.save_answers),
             ("GET", re.compile(r"^/api/suppressions$"), self.suppressions),
             ("POST", re.compile(r"^/api/suppressions$"), self.set_suppression),
         ]
@@ -247,16 +274,22 @@ class Api:
             },
             {
                 "key": "writer",
-                "label": "Letters written by Claude",
-                "ready": _claude_usable(),
+                "label": "Letters written by AI",
+                "ready": bool(provider.active()),
                 "unlocks": "Letters written against each job description rather than from a template",
                 "how": (
-                    "The key is set but the last call was refused, usually an empty credit "
-                    "balance. Top it up and redraft: no restart needed, the engine retries "
-                    "on its own. Templates are used meanwhile, which still works."
-                    if env.get("ANTHROPIC_API_KEY")
-                    else "Set ANTHROPIC_API_KEY to have each letter written against the job description."
+                    "A key is set. Enter your credit and turn AI writing on, on the AI credit "
+                    "page. Templates are used until then, and they cost nothing."
+                    if env.get("OPENAI_API_KEY") or env.get("ANTHROPIC_API_KEY")
+                    else "Set OPENAI_API_KEY to have each letter written against the job description."
                 ),
+            },
+            {
+                "key": "forms",
+                "label": "Filling in application forms",
+                "ready": forms_available()[0],
+                "unlocks": "Applying on Greenhouse, Lever and Ashby pages without you",
+                "how": "Run: python3 -m pip install -r requirements-apply.txt",
             },
             {
                 "key": "live",
@@ -275,29 +308,196 @@ class Api:
         ]
         return checks
 
+    # ------------------------------------------------- autopilot and questions
+
+    def autopilot(self, **_: Any) -> dict[str, Any]:
+        """The rules, whether they can act right now, and when they last did."""
+        rules = self.pipeline.autopilot
+        settings = self.pipeline.settings
+        return {
+            "rules": rules.to_dict(),
+            "blocked_by": self.pipeline.forms.refusal(),
+            "email_live": self.pipeline.mailer.send_enabled(),
+            "limits": {"daily_max": autopilot.MAX_DAILY, "score_min": autopilot.LOWEST_SCORE},
+            "cooldown_days": settings.per_company_cooldown_days,
+            "ai": {"on": credit.report(self.db)["on"], "service": provider.active(), "model": provider.model_for(provider.active())
+                   if provider.active() else "", **provider.usage()},
+            "schedule": schedule.status(),
+            "last_run": json.loads(self.db.get_setting("last_daily", "null") or "null"),
+            "sent_today": self.db.sent_count_since(midnight()),
+            "matches": self.db.undecided_by_score(autopilot.LOWEST_SCORE),
+        }
+
+    def credit(self, **_: Any) -> dict[str, Any]:
+        """What writing with AI costs, and whether it may."""
+        service = provider.preferred()
+        return {
+            **credit.report(self.db),
+            "service": service,
+            "model": provider.model_for(service) if service else "",
+            "working": bool(provider.active()),
+            "blocked": not env.get_bool("AI_ENABLED", True),
+            "calls_today": provider.usage()["used"],
+            "calls_limit": provider.usage()["limit"],
+        }
+
+    def set_credit(self, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        try:
+            credit.save(self.db, body, has_key=provider.has_key())
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return self.credit()
+
+    def set_autopilot(self, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        try:
+            autopilot.save(self.db, self.pipeline.settings, body)
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return self.autopilot()
+
+    def questions(self, **_: Any) -> dict[str, Any]:
+        return {"open": self.pipeline.forms.questions(), "kept": self.db.kept_answers()}
+
+    def answer_question(self, question_id: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        try:
+            return self.pipeline.forms.answer(
+                int(question_id), str(body.get("answer") or ""), body.get("reuse") is True
+            )
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+
+    def forget_answer(self, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        key = str(body.get("key") or "")
+        if not key:
+            raise ApiError("which answer to forget is required")
+        self.db.forget_answer(key)
+        return {"ok": True}
+
+    def answers(self, **_: Any) -> dict[str, Any]:
+        """The longer answers in the applicant's own words."""
+        return {
+            "answers": [
+                {"key": key, "question": entry.get("question", key), "answer": entry.get("answer", "")}
+                for key, entry in answer_bank.load_or_blank().items()
+            ]
+        }
+
+    def save_answers(self, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        try:
+            answer_bank.save(str(body.get("key") or ""), str(body.get("answer") or ""))
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return {"ok": True}
+
+    def form_action(self, app_id: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        """What the applicant decided about an application that needed them."""
+        application = self.db.get_application(int(app_id))
+        # An email only ends up here when the mail server never confirmed it.
+        if not application or (
+            application.channel != Channel.PORTAL and application.form_state != FormState.UNCLEAR
+        ):
+            raise ApiError("application not found", HTTPStatus.NOT_FOUND)
+        action = body.get("action")
+        seen = (application.status, application.form_state)
+        if application.status != ApplicationStatus.APPROVED:
+            raise ApiError(f"this application is already '{application.status}'", HTTPStatus.CONFLICT)
+        if application.form_state == FormState.SUBMITTING:
+            raise ApiError("this is being sent right now. Look again in a minute", HTTPStatus.CONFLICT)
+        moved = False
+        if action == "retry":
+            # An unclear one may have arrived, so trying again needs a clear yes.
+            if application.form_state == FormState.UNCLEAR and body.get("not_received") is not True:
+                raise ApiError("confirm that the company did not receive it first", HTTPStatus.CONFLICT)
+            moved = self.db.move_application(
+                int(app_id), seen, ApplicationStatus.APPROVED,
+                form_state=FormState.READY, form_note="", form_tries=0, pressed_at="",
+            )
+        elif action == "submitted":
+            sent_at = application.pressed_at or utcnow()
+            moved = self.db.move_application(
+                int(app_id), seen, ApplicationStatus.SENT, sent_at=sent_at,
+                form_state=FormState.SUBMITTED, form_note="",
+            )
+            if moved:
+                self.db.set_job_status(application.job_id, "applied")
+                if application.recipient_email:
+                    self.pipeline.followups.schedule_for(int(app_id), sent_at)
+        elif action == "skip":
+            moved = self.db.move_application(
+                int(app_id), seen, ApplicationStatus.WITHDRAWN, form_state=FormState.READY
+            )
+        elif action == "finish":
+            if application.form_state == FormState.UNCLEAR:
+                raise ApiError("say whether the company received it first", HTTPStatus.CONFLICT)
+            return self.run_stage("finish", {"application_id": int(app_id)})
+        else:
+            raise ApiError("action must be retry, submitted, skip or finish")
+        if not moved:
+            raise ApiError("this changed a moment ago. Reload and look again", HTTPStatus.CONFLICT)
+        return {"ok": True, "application_id": int(app_id), "action": action}
+
+    def today(self, **_: Any) -> dict[str, Any]:
+        """Everything the first screen shows, in one request."""
+
+        def rows(where: str, params: tuple[Any, ...] = (), limit: int = 20) -> list[dict[str, Any]]:
+            return [
+                dict(r)
+                for r in self.db.query(
+                    "SELECT a.id, a.job_id, a.status, a.channel, a.form_state, a.form_note, a.sent_at, "
+                    "a.notes, a.updated_at, j.title, j.company_name, j.location, j.score "
+                    f"FROM applications a JOIN jobs j ON j.id = a.job_id WHERE {where} LIMIT {limit}",
+                    params,
+                )
+            ]
+
+        def count(where: str) -> int:
+            return int(self.db.scalar(f"SELECT COUNT(*) FROM applications a WHERE {where}") or 0)
+
+        self.db.recover_stuck(stuck_before())
+        waiting = "a.status = 'approved' AND a.form_state IN ('needs_you', 'unclear')"
+        return {
+            "questions": self.pipeline.forms.questions(),
+            "forms": rows(f"{waiting} ORDER BY j.score DESC"),
+            "forms_total": count(waiting),
+            "drafts": rows("a.status = 'draft' ORDER BY j.score DESC", limit=5),
+            "drafts_total": count("a.status = 'draft'"),
+            "replies": [self._reply(r) for r in self.db.replies_with_drafts("draft", limit=10)],
+            "replies_total": int(self.db.scalar(
+                "SELECT COUNT(*) FROM replies WHERE draft_status IN ('draft', 'unclear')") or 0),
+            "sent": rows(
+                "a.sent_at >= ? AND a.status <> 'failed' ORDER BY a.sent_at DESC", (midnight(),)
+            ),
+            "sent_total": int(self.db.scalar(
+                "SELECT COUNT(*) FROM applications WHERE sent_at >= ? AND status <> 'failed'",
+                (midnight(),)) or 0),
+            "queued": count("a.status = 'approved' AND a.form_state = ''"),
+            "week": self.db.sends_by_day(7),
+            "autopilot": self.autopilot(),
+        }
+
     def jobs(self, query: dict[str, list[str]], **_: Any) -> dict[str, Any]:
         def first(key: str, default: str | None = None) -> str | None:
             values = query.get(key)
             return values[0] if values else default
 
+        limit, offset = _page(query, 50)
         min_score = first("min_score")
-        limit = int(first("limit", "50") or 50)
-        offset = int(first("offset", "0") or 0)
-        jobs = self.db.list_jobs(
-            status=first("status"),
-            min_score=float(min_score) if min_score else None,
-            source=first("source"),
-            search=first("search"),
-            limit=min(limit, 200),
-            offset=offset,
-        )
+        wanted = {
+            "status": first("status"),
+            "min_score": float(min_score) if min_score else None,
+            "source": first("source"),
+            "search": first("search"),
+        }
+        jobs = self.db.list_jobs(**wanted, limit=limit, offset=offset)
         payload = []
         for job in jobs:
             application = self.db.get_application_for_job(int(job.id or 0))
-            data = job.to_dict()
+            data = _summary(job)
             data["application"] = application.to_dict() if application else None
             payload.append(data)
-        return {"jobs": payload, "limit": limit, "offset": offset}
+        return {
+            "jobs": payload, "total": self.db.count_jobs(**wanted), "limit": limit, "offset": offset,
+        }
 
     def job_detail(self, job_id: str, **_: Any) -> dict[str, Any]:
         job = self.db.get_job(int(job_id))
@@ -316,9 +516,8 @@ class Api:
     def apply_pack(self, job_id: str, **_: Any) -> dict[str, Any]:
         """Everything a portal application form asks for, in one place.
 
-        An ATS form cannot be filled by this system, and should not be. What it
-        can do is remove the tedium: every answer already exists in the profile
-        or the draft, so the work becomes copying rather than composing.
+        For the forms JobSeeker cannot fill in itself. Every answer already exists
+        in the profile or the draft, so the work becomes copying, not composing.
         """
         job = self.db.get_job(int(job_id))
         if not job:
@@ -436,29 +635,90 @@ class Api:
 
     def applications(self, query: dict[str, list[str]], **_: Any) -> dict[str, Any]:
         status = (query.get("status") or [None])[0]
-        limit = int((query.get("limit") or ["100"])[0])
-        apps = self.db.list_applications(status=status, limit=min(limit, 300))
+        search = (query.get("search") or [None])[0]
+        limit, offset = _page(query, 100)
         payload = []
-        for application in apps:
+        for application in self.db.list_applications(
+            status=status, search=search, limit=limit, offset=offset
+        ):
             job = self.db.get_job(application.job_id)
             data = application.to_dict()
-            data["job"] = job.to_dict() if job else None
+            data["job"] = _summary(job) if job else None
             payload.append(data)
-        counts = {
-            row["status"]: row["n"]
-            for row in self.db.query(
-                "SELECT status, COUNT(*) AS n FROM applications GROUP BY status"
-            )
+        counts = self.db.application_counts(search)
+        return {
+            "applications": payload, "counts": counts, "total": counts.get(status or "all", 0),
+            "limit": limit, "offset": offset,
         }
-        counts["all"] = sum(counts.values())
-        return {"applications": payload, "counts": counts}
 
     def events(self, query: dict[str, list[str]], **_: Any) -> dict[str, Any]:
         limit = int((query.get("limit") or ["40"])[0])
         return {"events": self.db.recent_events(min(limit, 200))}
 
     def replies(self, **_: Any) -> dict[str, Any]:
-        return {"replies": [r.to_dict() for r in self.db.list_replies()]}
+        self.db.recover_stuck(stuck_before())
+        return {"replies": [self._reply(r) for r in self.db.list_replies()]}
+
+    def _reply(self, reply: Reply) -> dict[str, Any]:
+        """A reply with the company and role it is about."""
+        app = self.db.get_application(int(reply.application_id)) if reply.application_id else None
+        job = self.db.get_job(app.job_id) if app else None
+        return {
+            **reply.to_dict(),
+            "job_id": app.job_id if app else None,
+            "company_name": job.company_name if job else "",
+            "title": job.title if job else "",
+        }
+
+    def reply_action(self, reply_id: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        """Send the applicant's answer to a reply, or put the reply away."""
+        reply = self.db.get_reply(int(reply_id))
+        if not reply:
+            raise ApiError("reply not found", HTTPStatus.NOT_FOUND)
+        action = body.get("action")
+        if action == "done":
+            return {"ok": True, "closed": self.db.close_reply(int(reply_id))}
+        if action != "send":
+            raise ApiError("action must be send or done")
+
+        text = str(body.get("body") or "").strip()
+        if not text:
+            raise ApiError("write something before sending")
+        if len(text) > 10_000:
+            raise ApiError("that is too long for one email")
+        if not self.pipeline.mailer.send_enabled():
+            raise ApiError(
+                "live sending is off. Set SEND_ENABLED=true in the .env file to allow it.",
+                HTTPStatus.FORBIDDEN,
+            )
+        if reply.draft_status == "unclear" and body.get("not_sent") is not True:
+            raise ApiError(
+                "this may already have been sent. Check your Sent folder first", HTTPStatus.CONFLICT
+            )
+        if not self.db.claim_reply(int(reply_id), text, not_sent=body.get("not_sent") is True):
+            raise ApiError("this reply was already answered", HTTPStatus.CONFLICT)
+
+        application = (
+            self.db.get_application(int(reply.application_id)) if reply.application_id else None
+        )
+        subject = reply.draft_subject or f"Re: {re.sub(r'^(re:\s*)+', '', reply.subject, flags=re.I)}"
+        outcome = self.pipeline.mailer.send(
+            to=reply.from_addr,
+            subject=subject,
+            body=text,
+            in_reply_to=reply.message_id or (application.message_id if application else ""),
+            references=application.thread_refs if application else "",
+            dry_run=False,
+        )
+        if not outcome.ok:
+            self.db.release_reply(int(reply_id), "unclear" if outcome.unclear else "draft")
+            raise ApiError(outcome.error or "the email could not be sent", HTTPStatus.BAD_GATEWAY)
+        self.db.mark_reply_responded(int(reply_id))
+        self.db.log_event(Event(
+            type="reply_sent", message=f"reply to {reply.from_addr}",
+            application_id=reply.application_id,
+        ))
+        return {"ok": True}
 
     def followups(self, **_: Any) -> dict[str, Any]:
         rows = self.db.query(
@@ -518,16 +778,36 @@ class Api:
 
         extra: dict[str, Any] = {}
         application = self.db.get_application(int(app_id))
-        if status == ApplicationStatus.SENT and application and not application.sent_at:
+        if not application:
+            raise ApiError("application not found", HTTPStatus.NOT_FOUND)
+        if application.form_state == FormState.SUBMITTING:
+            raise ApiError("this is being sent right now. Look again in a minute", HTTPStatus.CONFLICT)
+        if status in {ApplicationStatus.DRAFT, ApplicationStatus.APPROVED} and (
+            application.sent_at
+            or application.pressed_at
+            or application.form_state == FormState.UNCLEAR
+        ):
+            # Going back in the queue would send it a second time.
+            raise ApiError("the company has, or may have, this one already", HTTPStatus.CONFLICT)
+        if status == ApplicationStatus.SENT and not application.sent_at:
             # A portal application is submitted by hand, so this is the only
             # moment the system learns it happened.
             extra["sent_at"] = utcnow()
+        if application.channel == Channel.PORTAL or application.form_state == FormState.UNCLEAR:
+            # Whatever the form was waiting for, this decision settles it.
+            extra["form_state"] = FormState.SUBMITTED if status == ApplicationStatus.SENT else FormState.READY
+            extra["form_note"] = ""
 
-        self.db.set_application_status(int(app_id), status, **extra)
+        if not self.db.move_application(
+            int(app_id), (application.status, application.form_state), status, **extra
+        ):
+            raise ApiError("this changed a moment ago. Reload and look again", HTTPStatus.CONFLICT)
 
-        if status == ApplicationStatus.SENT and application:
+        if status == ApplicationStatus.SENT:
             self.db.set_job_status(application.job_id, "applied")
-            self.pipeline.followups.schedule_for(int(app_id), extra.get("sent_at", ""))
+            # A form application has nobody to write to, so nothing to chase.
+            if application.recipient_email:
+                self.pipeline.followups.schedule_for(int(app_id), extra.get("sent_at", ""))
         if status in {"replied", "interview", "offer", "rejected"}:
             self.pipeline.followups.cancel_for(int(app_id), f"marked {status} by hand")
         return {"ok": True, "application_id": int(app_id), "status": status}
@@ -558,6 +838,10 @@ class Api:
             "respond": lambda: self.pipeline.respond(
                 limit=int(body.get("limit", 10)), dry_run=not bool(body.get("live"))
             ),
+            "apply": lambda: self.pipeline.apply(
+                limit=body.get("limit"), dry_run=not bool(body.get("live"))
+            ),
+            "finish": lambda: self.pipeline.forms.finish(int(body.get("application_id", 0))),
             "auto_approve": lambda: self.pipeline.auto_approve(),
             "digest": lambda: self.pipeline.send_digest(dry_run=not bool(body.get("live"))),
             "daily": lambda: {
@@ -586,7 +870,7 @@ class Api:
         if stage not in stages:
             raise ApiError(f"unknown stage '{stage}'", HTTPStatus.NOT_FOUND)
 
-        if stage in {"send", "followup", "respond", "digest", "daily"} and body.get("live"):
+        if stage in {"send", "apply", "followup", "respond", "digest", "daily"} and body.get("live"):
             # The API never gets to bypass the master switch.
             if not self.pipeline.mailer.send_enabled():
                 raise ApiError(
@@ -681,7 +965,6 @@ class Handler(BaseHTTPRequestHandler):
     token: str
     dist: Path
     throttle: LoginThrottle
-    brand: str
     allowed_hosts: frozenset[str] = frozenset()
     enforce_host: bool = True
 
@@ -967,7 +1250,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.NOT_FOUND, {"error": "application not found"})
             return
 
-        raw_path = application.cv_path if kind == "cv" else application.cover_letter_path
+        raw_path = {
+            "cv": application.cv_path,
+            "letter": application.cover_letter_path,
+            "receipt": application.form_shot,
+        }[kind]
         target = Path(raw_path).resolve()
 
         # Only files the engine itself produced, or the configured master CV,
@@ -976,19 +1263,25 @@ class Handler(BaseHTTPRequestHandler):
         allowed_roots = [
             Path(settings.letters_dir).resolve(),
             Path(settings.cv_dir).resolve(),
+            Path(settings.receipts_dir).resolve(),
             Path(self.api.pipeline.persona.cv_path or "x").resolve().parent,
         ]
         if not target.is_file() or not any(
-            str(target).startswith(str(root)) for root in allowed_roots
+            target.is_relative_to(root) for root in allowed_roots
         ):
             self._send(HTTPStatus.NOT_FOUND, {"error": "file not available"})
             return
 
         body = target.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/pdf")
+        picture = kind == "receipt"
+        self.send_header("Content-Type", "image/png" if picture else "application/pdf")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+        self.send_header(
+            "Content-Disposition",
+            f'{"inline" if picture else "attachment"}; filename="{target.name}"',
+        )
+        self.send_header("Cache-Control", "private, no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
@@ -998,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
 
-        document = re.match(r"^/api/files/(cv|letter)/(\d+)$", parsed.path)
+        document = re.match(r"^/api/files/(cv|letter|receipt)/(\d+)$", parsed.path)
         if document:
             if not self._authorised():
                 self._send(HTTPStatus.UNAUTHORIZED, {"error": "sign in required"})
@@ -1082,7 +1375,7 @@ class Handler(BaseHTTPRequestHandler):
         # any route gets the login screen, never the dashboard shell.
         if not self._authorised():
             self._send(
-                HTTPStatus.OK, login_page.render(self.brand), "text/html; charset=utf-8"
+                HTTPStatus.OK, login_page.LOGIN_HTML.encode(), "text/html; charset=utf-8"
             )
             return
 
@@ -1144,7 +1437,7 @@ def reconcile_password(pipeline: Pipeline) -> str:
         pipeline.db.conn.execute("DELETE FROM settings WHERE key = 'auth_password_hash'")
         log.warn(
             "Cleared an untracked dashboard password so the deployed one applies. "
-            "Set a new password under Profile if you want a different one."
+            "Set a new password under Settings if you want a different one."
         )
         return "environment"
 
@@ -1178,7 +1471,6 @@ def build_handler(
         "token": token,
         "dist": DASHBOARD_DIST,
         "throttle": LoginThrottle(),
-        "brand": pipeline.persona.identity.get("brand", "") or "application engine",
     }
     return type("BoundHandler", (Handler,), namespace)
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..llm import provider
 from ..models import Application, Job, Reply
 from ..persona import Persona
 from ..util import env, log
@@ -46,6 +47,8 @@ class ReplyDraft:
 
 def needs_a_person(reply: Reply) -> tuple[bool, str]:
     """Decide whether this reply is safe to answer automatically."""
+    if re.match(r"(no|do[-_.]?not)[-_.]?reply", reply.from_addr, re.I):
+        return True, "it came from an address that cannot receive replies"
     haystack = f"{reply.subject}\n{reply.snippet}".lower()
     for marker in COMMITMENT_MARKERS:
         if marker in haystack:
@@ -58,11 +61,11 @@ def needs_a_person(reply: Reply) -> tuple[bool, str]:
 def _system_prompt(persona: Persona) -> str:
     return (
         f"You are writing a short email reply as {persona.name}, in the first "
-        f"person, as if you are her. Never mention being an AI.\n\n"
+        f"person, as if you are them. Never mention being an AI.\n\n"
         f"Voice: {persona.outreach.get('tone', 'direct and specific')}\n\n"
         + style_prompt_block()
         + "\nReturn only the body of the email. No subject line, no preamble, no "
-        "markdown. Keep it under 120 words. End with her name on its own line."
+        "markdown. Keep it under 120 words. End with their name on its own line."
     )
 
 
@@ -121,23 +124,21 @@ def draft_reply(
     blocked, reason = needs_a_person(reply)
     subject = reply.subject if reply.subject.lower().startswith("re:") else f"Re: {reply.subject}"
 
-    from ..llm.anthropic import AnthropicWriter, is_available, mark_unusable_if_permanent
-
-    if is_available():
-        writer = AnthropicWriter()
+    if provider.active():
         try:
-            raw, _ = writer._call(_system_prompt(persona), _user_prompt(persona, reply, job))
-            body, report = enforce(raw.strip(), require_specifics=False, max_words=180)
+            written = provider.complete(
+                _system_prompt(persona), _user_prompt(persona, reply, job), max_tokens=900
+            )
+            body, report = enforce(written.text, require_specifics=False, max_words=180)
             if body:
                 return ReplyDraft(
                     subject=enforce(subject, require_specifics=False)[0],
                     body=body,
-                    generator=f"claude:{writer.model}",
+                    generator=written.label,
                     needs_human=blocked,
                     reason=reason or ("; ".join(report.banned) if report.banned else ""),
                 )
         except Exception as exc:  # noqa: BLE001
-            mark_unusable_if_permanent(exc)
             log.warn(f"reply drafting fell back to the template: {exc}")
 
     return _template_reply(persona, reply, job, subject, blocked, reason)

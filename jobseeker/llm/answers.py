@@ -9,7 +9,7 @@ Two levels of tailoring:
 
 * Without a model, the stored answer is rendered with the job's details filled
   in. It is true, specific and ready to paste.
-* With a funded Anthropic key, the answer is rewritten against this particular
+* With an AI key, the answer is rewritten against this particular
   job description, keeping the same facts and the same voice.
 
 The stored answer is always the fallback, so a failed or unfunded API degrades
@@ -27,9 +27,10 @@ from ..persona import Persona
 from ..util import env, log
 from ..util.style import enforce, style_prompt_block
 from ..util.text import truncate
-from . import user_templates
+from . import provider, user_templates
 
 DEFAULT_PATH = "data/answers.json"
+EXAMPLE_PATH = "data/answers.example.json"
 
 
 def answers_path(path: str | Path | None = None) -> Path:
@@ -78,6 +79,35 @@ def load(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(v, dict) and not k.startswith("_")}
 
 
+def load_or_blank() -> dict[str, dict[str, Any]]:
+    """The saved answers, or the shipped questions with nothing filled in."""
+    return load() or load(EXAMPLE_PATH)
+
+
+def save(key: str, answer: str, path: str | Path | None = None) -> None:
+    """Change one stored answer and leave the rest of the file as it was."""
+    file_path = answers_path(path)
+    if not file_path.exists():
+        # A first edit starts the applicant's own file from the shipped questions.
+        source = Path(EXAMPLE_PATH)
+        data = json.loads(source.read_text(encoding="utf-8")) if source.exists() else {}
+    else:
+        try:
+            data = json.loads(file_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("the answers file is damaged, fix it before editing here") from exc
+    if key.startswith("_") or not isinstance(data.get(key), dict):
+        raise ValueError("unknown question")
+    if len(answer) > 5000:
+        raise ValueError("that answer is too long")
+    data[key]["answer"] = answer.strip()
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    # Written beside the original and swapped in, so a crash cannot lose it.
+    draft = file_path.with_suffix(".tmp")
+    draft.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    draft.replace(file_path)
+
+
 def _values(persona: Persona, job: Job) -> dict[str, str]:
     """The same placeholders templates use, plus a plainer form of the hook."""
     from .templates import TemplateWriter, _clean_hook, _hook_from_description
@@ -95,18 +125,15 @@ def _values(persona: Persona, job: Job) -> dict[str, str]:
     return values
 
 
-def _rewrite_with_claude(
+def _rewrite(
     persona: Persona, job: Job, key: str, question: str, stored: str
 ) -> str | None:
-    from ..util import http
-    from .anthropic import API_URL, API_VERSION, DEFAULT_MODEL, is_available, mark_unusable_if_permanent
-
-    if not is_available():
+    if not provider.active():
         return None
 
     system = (
         f"You are {persona.name}, answering a question on a job application form. "
-        "You are given her own answer, already true and in her voice. Rewrite it so "
+        "You are given their own answer, already true and in their voice. Rewrite it so "
         "it speaks to this specific role, keeping every fact exactly as given. Do not "
         "invent experience, numbers, technologies or employers. Do not make it longer. "
         "If the stored answer already fits, return it close to unchanged.\n\n"
@@ -121,37 +148,32 @@ def _rewrite_with_claude(
             "JOB DESCRIPTION:",
             truncate(job.description or "No description was published.", 5000, suffix=""),
             "",
-            "HER OWN ANSWER, to be kept true:",
+            "THEIR OWN ANSWER, to be kept true:",
             stored,
             "",
-            "ABOUT HER:",
+            "ABOUT THEM:",
             persona.prompt_context(job.description or job.title),
         ]
     )
 
     try:
-        data = http.post_json(
-            API_URL,
-            json_body={
-                "model": env.get("ANTHROPIC_MODEL", DEFAULT_MODEL),
-                "max_tokens": 900,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-            },
-            headers={
-                "x-api-key": env.require("ANTHROPIC_API_KEY"),
-                "anthropic-version": API_VERSION,
-            },
-            timeout=60,
-        )
+        return provider.complete(system, user, max_tokens=900, timeout=60).text or None
     except Exception as exc:  # noqa: BLE001
-        mark_unusable_if_permanent(exc)
         log.warn(f"answer for '{key}' fell back to your stored version: {exc}")
         return None
 
-    blocks = data.get("content", []) if isinstance(data, dict) else []
-    text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
-    return text or None
+
+def tailor_one(persona: Persona, job: Job, key: str, question: str, stored: str) -> str:
+    """One stored answer rewritten for one job, or the stored answer unchanged."""
+    if key in NEVER_GENERATE:
+        return stored
+    rewritten = _rewrite(persona, job, key, question, stored)
+    if not rewritten:
+        return stored
+    cleaned, _ = enforce(
+        rewritten, company=job.company_name, job_title=job.title, require_specifics=False
+    )
+    return cleaned or stored
 
 
 def build(
@@ -180,7 +202,7 @@ def build(
 
         source = "yours"
         if tailor and key not in NEVER_GENERATE:
-            rewritten = _rewrite_with_claude(
+            rewritten = _rewrite(
                 persona, job, key, entry.get("question", key), rendered
             )
             if rewritten:

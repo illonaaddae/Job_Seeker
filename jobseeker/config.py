@@ -21,6 +21,7 @@ class Settings:
     db_path: str = "data/jobseeker.db"
     letters_dir: str = "generated/letters"
     cv_dir: str = "generated/cv"
+    receipts_dir: str = "generated/receipts"
 
     # Guardrails
     daily_send_cap: int = 12
@@ -28,7 +29,7 @@ class Settings:
     min_score_to_draft: float = 55.0
     min_score_to_send: float = 62.0
     send_enabled: bool = False
-    writer: str = "auto"          # auto | claude | template
+    writer: str = "auto"          # auto | openai | claude | template
 
     # Discovery
     default_sources: list[str] = field(default_factory=lambda: ["greenhouse", "lever", "ashby"])
@@ -43,6 +44,7 @@ class Settings:
             db_path=env.get("DB_PATH", "data/jobseeker.db") or "data/jobseeker.db",
             letters_dir=env.get("LETTERS_DIR", "generated/letters") or "generated/letters",
             cv_dir=env.get("CV_DIR", "generated/cv") or "generated/cv",
+            receipts_dir=env.get("RECEIPTS_DIR", "generated/receipts") or "generated/receipts",
             daily_send_cap=env.get_int("DAILY_SEND_CAP", 12),
             per_company_cooldown_days=env.get_int("PER_COMPANY_COOLDOWN_DAYS", 45),
             min_score_to_draft=float(env.get_int("MIN_SCORE_TO_DRAFT", 55)),

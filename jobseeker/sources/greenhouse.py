@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..apply.sites import greenhouse_form
 from ..models import Job
 from ..util import http, log
 from ..util.text import strip_html
@@ -29,6 +30,7 @@ def _to_job(board_token: str, raw: dict[str, Any]) -> Job:
         source="greenhouse",
         external_id=str(raw.get("id")),
         url=raw.get("absolute_url", ""),
+        apply_url=greenhouse_form(board_token, str(raw.get("id"))),
         location=location,
         remote=1 if "remote" in location.lower() else 0,
         department=department,
