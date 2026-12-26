@@ -1,336 +1,285 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { JobDrawer } from "./components/JobDrawer";
-import { MobileNav, Sidebar, type ViewKey } from "./components/Sidebar";
-import { TopBar } from "./components/TopBar";
-import { Toasts, type Toast } from "./components/Toasts";
-import { useRoute } from "./lib/router";
-import { applyTheme, currentTheme, type Theme } from "./lib/theme";
+import { JobPanel } from "./components/JobPanel";
+import { Panel } from "./components/Panel";
+import { AddJob, Sidebar, TabBar, TopBar, type Task } from "./components/Shell";
+import { addToast, Toasts, type Toast } from "./components/Toasts";
+import { Loading, LoadFailed, type Notify } from "./components/Ui";
+import { useFocusKeeper } from "./lib/focus";
+import { useRoute, useWide } from "./lib/router";
+import { applyTheme, currentTheme } from "./lib/theme";
+import type { Autopilot as Pilot, StageResult, Stats, Today as TodayData } from "./types";
+import { Answers } from "./views/Answers";
 import { Applications } from "./views/Applications";
-import { Jobs } from "./views/Jobs";
-import { Overview } from "./views/Overview";
+import { Autopilot } from "./views/Autopilot";
+import { Credit } from "./views/Credit";
+import { Matches } from "./views/Matches";
 import { Replies } from "./views/Replies";
 import { Settings } from "./views/Settings";
-import type {
-  ActivityEvent,
-  Application,
-  Job,
-  PendingFollowup,
-  Profile,
-  Reply,
-  SessionState,
-  Stats,
-  TaskStatus,
-} from "./types";
+import { Today, waitingCount } from "./views/Today";
 
-const TITLES: Record<ViewKey, { title: string; subtitle: string }> = {
-  overview: { title: "Overview", subtitle: "Your search, end to end" },
-  jobs: { title: "Job matches", subtitle: "Scored against your profile, highest first" },
-  applications: { title: "Applications", subtitle: "Review, approve, and track what happens next" },
-  replies: { title: "Replies", subtitle: "What came back, and what it means" },
-  settings: { title: "Profile and guardrails", subtitle: "What the engine knows and what it will not do" },
-};
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const JOB_FILTERS: Record<string, { status?: string; min_score?: number }> = {
-  shortlist: { min_score: 60 },
-  all: {},
-  drafted: { status: "drafted" },
-  applied: { status: "applied" },
-  blocked: { status: "rejected_by_me" },
-};
-
-const VIEWS: ViewKey[] = ["overview", "jobs", "applications", "replies", "settings"];
+/** "7 found, 3 drafted", leaving out the zeros. */
+function summary(result: StageResult | null | undefined): string {
+  if (!result) return "";
+  const stages = result.stage === "daily" ? (result.items as unknown as StageResult[]) : [result];
+  const parts = stages.flatMap((stage) =>
+    Object.entries(stage.counts)
+      .filter(([, count]) => count)
+      .map(([name, count]) => `${count} ${name.replace(/_/g, " ")}`),
+  );
+  if (stages.length > 1) return "The results are on Today.";
+  return parts.join(", ") || result.messages[0] || "Nothing new.";
+}
 
 export default function App() {
-  const [route, navigate] = useRoute();
-  const view: ViewKey = VIEWS.includes(route.view as ViewKey)
-    ? (route.view as ViewKey)
-    : "overview";
-  const selectedJob = route.jobId;
-  const setView = (next: ViewKey) => navigate({ view: next, jobId: null });
-
-  // A figure on the overview should lead to the rows behind it, with the right
-  // filter already applied, rather than dropping the user on an unfiltered list.
-  const goTo = (next: "jobs" | "applications" | "replies", filter?: string) => {
-    if (next === "jobs" && filter) setJobFilter(filter in JOB_FILTERS ? filter : "all");
-    if (next === "applications") setAppFilter(filter ?? "");
-    navigate({ view: next, jobId: null });
-  };
-  const setSelectedJob = (jobId: number | null) => navigate({ view, jobId });
-  const [theme, setTheme] = useState<Theme>(() => currentTheme());
+  const [{ view, jobId }, go] = useRoute();
+  const wide = useWide();
+  useFocusKeeper();
+  const [theme, setTheme] = useState(currentTheme);
+  const [typed, setTyped] = useState("");
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [jobFilter, setJobFilter] = useState("shortlist");
-  const [appFilter, setAppFilter] = useState("");
-
+  const [today, setToday] = useState<TodayData | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [applications, setApplications] = useState<Application[]>([]);
-  const [applicationCounts, setApplicationCounts] = useState<Record<string, number>>({});
-  const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [replies, setReplies] = useState<Reply[]>([]);
-  const [session, setSession] = useState<SessionState | null>(null);
-  const [followups, setFollowups] = useState<PendingFollowup[]>([]);
-
-  const [loadingJobs, setLoadingJobs] = useState(true);
+  const [error, setError] = useState("");
+  const [version, setVersion] = useState(0);
   const [running, setRunning] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const main = useRef<HTMLElement>(null);
+  const nextToast = useRef(0);
 
-  const notify = useCallback(
-    (tone: Toast["tone"], message: string, detail?: string) => {
-      setToasts((current) => [...current, { id: Date.now() + Math.random(), tone, message, detail }]);
-    },
-    [],
-  );
-
+  const notify = useCallback<Notify>((tone, message, detail, action) => {
+    nextToast.current += 1;
+    const toast = { id: nextToast.current, tone, message, detail, action };
+    setToasts((current) => addToast(current, toast));
+  }, []);
   const dismiss = useCallback(
     (id: number) => setToasts((current) => current.filter((toast) => toast.id !== id)),
     [],
   );
 
-  // Typing in the search box should not fire a request per keystroke.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search), 260);
-    return () => window.clearTimeout(timer);
-  }, [search]);
-
-  const loadJobs = useCallback(async () => {
-    setLoadingJobs(true);
+  const load = useCallback(async () => {
     try {
-      const filter = JOB_FILTERS[jobFilter] ?? {};
-      const payload = await api.jobs({
-        ...filter,
-        search: debouncedSearch || undefined,
-        limit: 60,
-      });
-      setJobs(payload.jobs);
-    } catch (error) {
-      notify("error", "Could not load jobs", (error as Error).message);
-    } finally {
-      setLoadingJobs(false);
+      const [day, totals] = await Promise.all([api.today(), api.stats()]);
+      setToday(day);
+      setStats(totals);
+      setError("");
+    } catch (problem) {
+      setError((problem as Error).message);
     }
-  }, [jobFilter, debouncedSearch, notify]);
+  }, []);
+  const changed = useCallback(() => setVersion((n) => n + 1), []);
+  useEffect(() => {
+    void load();
+  }, [load, version]);
 
-  const loadSupporting = useCallback(async () => {
-    const [statsResult, eventsResult, followupsResult, appsResult, repliesResult] =
-      await Promise.allSettled([
-        api.stats(),
-        api.events(24),
-        api.followups(),
-        api.applications(appFilter || undefined),
-        api.replies(),
-      ]);
-
-    if (statsResult.status === "fulfilled") setStats(statsResult.value);
-    if (eventsResult.status === "fulfilled") setEvents(eventsResult.value.events);
-    if (followupsResult.status === "fulfilled") setFollowups(followupsResult.value.followups);
-    if (appsResult.status === "fulfilled") {
-      setApplications(appsResult.value.applications);
-      setApplicationCounts(appsResult.value.counts ?? {});
+  // Follow a run to its end. Work can also start elsewhere, so this picks it up.
+  const follow = useCallback(async (): Promise<StageResult | null> => {
+    let silent = 0;
+    for (;;) {
+      await wait(2000);
+      const status = await api.runStatus().catch(() => null);
+      silent = status ? 0 : silent + 1;
+      if (silent >= 15)
+        throw new Error("JobSeeker stopped answering. Check that it is still running.");
+      if (!status || status.status === "running") continue;
+      if (status.status === "finished") return status.result ?? null;
+      throw new Error(status.error || "JobSeeker was restarted before this was done.");
     }
-    if (repliesResult.status === "fulfilled") setReplies(repliesResult.value.replies);
+  }, []);
 
-    if (statsResult.status === "rejected") {
-      notify(
-        "error",
-        "The API is not answering",
-        "Start it with: python3 -m jobseeker serve",
-      );
-    }
-  }, [appFilter, notify]);
+  const run = useCallback(
+    async (label: string, starts: (() => Promise<unknown>)[]) => {
+      setRunning(label);
+      notify("info", label, "You can keep using JobSeeker while it works.");
+      let last: StageResult | null = null;
+      try {
+        for (const start of starts) {
+          await start();
+          last = await follow();
+        }
+        // Nothing to start means it was already under way when the page opened.
+        if (!starts.length) last = await follow();
+        notify("success", "Finished", summary(last));
+      } catch (problem) {
+        notify("error", "It could not finish", (problem as Error).message);
+      } finally {
+        setRunning(null);
+        changed();
+      }
+    },
+    [changed, follow, notify],
+  );
+
+  const runTask = (task: Task) =>
+    void run(
+      task.label,
+      task.stages.map((stage) => () => api.run(stage, task.live ? { live: true } : {})),
+    );
+  const finish = (applicationId: number, company: string) =>
+    void run(`Opening the form for ${company}`, [() => api.formAction(applicationId, "finish")]);
 
   useEffect(() => {
-    api
-      .profile()
-      .then(setProfile)
-      .catch(() => undefined);
-    api
-      .session()
-      .then(setSession)
-      .catch(() => undefined);
-    api
-      .runStatus()
-      .then((status) => {
-        if (status.status === "running" && status.stage) setRunning(status.stage);
-      })
-      .catch(() => undefined);
+    api.runStatus().then(
+      (status) => {
+        if (status.status === "running") void run("A run is under way", []);
+      },
+      () => undefined,
+    );
+    // Once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    void loadJobs();
-  }, [loadJobs]);
-
+    const timer = window.setTimeout(() => setSearch(typed.trim()), 260);
+    return () => window.clearTimeout(timer);
+  }, [typed]);
+  // Searching from any other screen looks through all the jobs.
   useEffect(() => {
-    void loadSupporting();
-  }, [loadSupporting]);
+    if (search && view !== "matches" && view !== "applications") go("matches");
+    // Only a new search should move the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
 
-  const refresh = useCallback(() => {
-    void loadJobs();
-    void loadSupporting();
-  }, [loadJobs, loadSupporting]);
-
-  async function runStage(stage: string) {
-    setRunning(stage);
-    try {
-      await api.run(stage);
-    } catch (error) {
-      setRunning(null);
-      notify("error", `${stage} could not start`, (error as Error).message);
+  // A new screen starts at the top, with its heading read out.
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
       return;
     }
+    window.scrollTo(0, 0);
+    if (document.activeElement?.id !== "find")
+      main.current?.querySelector("h1")?.focus({ preventScroll: true });
+  }, [view]);
 
-    notify("info", `${stage} started`, "This can take a few minutes. You can keep working.");
-
-    // Poll until the worker reports back. Nothing here holds a request open, so
-    // a long stage is not at the mercy of the host's request timeout.
-    const deadline = Date.now() + 20 * 60 * 1000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-
-      let status: TaskStatus;
-      try {
-        status = await api.runStatus();
-      } catch {
-        continue; // a single failed poll is not a failed stage
-      }
-
-      if (status.status === "running") continue;
-
-      if (status.status === "failed") {
-        notify("error", `${stage} failed`, status.error ?? "no detail given");
-      } else if (status.status === "finished" && status.result) {
-        const summary = Object.entries(status.result.counts)
-          .map(([key, value]) => `${value} ${key}`)
-          .join(", ");
-        notify("success", `${stage} finished`, summary || "nothing to do");
-        if (status.result.messages.length) {
-          notify("info", "Notes from this run", status.result.messages[0]);
-        }
-      }
-      break;
-    }
-
-    setRunning(null);
-    refresh();
-  }
-
-  async function importUrl(url: string) {
+  const pilot = today?.autopilot;
+  const setPilot = (next: Pilot) => {
+    setToday((current) => current && { ...current, autopilot: next });
+    changed();
+  };
+  async function pause() {
+    if (!pilot) return;
     try {
-      const payload = await api.importUrl(url);
-      notify("success", "Job added", `${payload.job.title} at ${payload.job.company_name}`);
-      refresh();
-      setSelectedJob(payload.job.id);
-    } catch (error) {
-      notify("error", "Could not add that URL", (error as Error).message);
+      const next = await api.setAutopilot({ paused: !pilot.rules.paused });
+      setPilot(next);
+      notify("success", next.rules.paused ? "Paused. Nothing goes out." : "Autopilot is on");
+    } catch (problem) {
+      notify("error", "Could not change that", (problem as Error).message);
     }
   }
 
-  const counts = useMemo(
-    () => ({
-      jobs: stats?.jobs_by_status?.shortlisted ?? 0,
-      applications: stats?.applications_by_status?.draft ?? 0,
-      replies: replies.length,
-    }),
-    [stats, replies.length],
-  );
+  const shared = { pilot, onChanged: changed, onFinish: finish, running: Boolean(running), notify };
+  const openPanel = jobId !== null && !(view === "matches" && wide);
+
+  const messages = <Toasts toasts={toasts} onDismiss={dismiss} />;
 
   return (
-    <div className="flex min-h-screen">
-      <Sidebar
-        view={view}
-        onChange={setView}
-        theme={theme}
-        onThemeChange={(next) => {
-          applyTheme(next);
-          setTheme(next);
+    <>
+      <a
+        className="skip"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          main.current?.querySelector("h1")?.focus();
         }}
-        profile={profile}
-        counts={counts}
-        session={session}
-        stats={stats}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <MobileNav view={view} onChange={setView} />
-        <TopBar
-          title={TITLES[view].title}
-          subtitle={TITLES[view].subtitle}
-          search={search}
-          onSearch={setSearch}
-          onRun={runStage}
-          running={running}
-          stats={stats}
+      >
+        Skip to content
+      </a>
+      <div className="app">
+        <Sidebar
+          view={view}
+          pilot={pilot}
+          onPause={() => void pause()}
+          counts={{
+            today: today ? waitingCount(today) : 0,
+            matches: pilot?.matches.reduce((sum, band) => sum + band.count, 0),
+            replies: today?.replies_total,
+            answers: today?.questions.length,
+          }}
         />
-
-        <main className="min-w-0 flex-1">
-          {view === "overview" ? (
-            <Overview
-              stats={stats}
-              jobs={jobs}
-              events={events}
-              followups={followups}
-              loading={loadingJobs}
-              profile={profile}
-              onSelect={(job) => setSelectedJob(job.id)}
-              onNavigate={goTo}
-            />
-          ) : null}
-
-          {view === "jobs" ? (
-            <Jobs
-              jobs={jobs}
-              loading={loadingJobs}
-              filter={jobFilter}
-              onFilter={setJobFilter}
-              onSelect={(job) => setSelectedJob(job.id)}
-              selectedId={selectedJob}
-              onImport={importUrl}
-            />
-          ) : null}
-
-          {view === "applications" ? (
-            <Applications
-              applications={applications}
-              counts={applicationCounts}
-              filter={appFilter}
-              onFilter={setAppFilter}
-              onApprove={async (id) => {
-                try {
-                  await api.approve(id);
-                  notify("success", "Approved", "It will go out on the next send run.");
-                  refresh();
-                } catch (error) {
-                  notify("error", "Could not approve", (error as Error).message);
-                }
-              }}
-              onStatus={async (id, status) => {
-                try {
-                  await api.setApplicationStatus(id, status);
-                  notify("success", `Marked ${status}`);
-                  refresh();
-                } catch (error) {
-                  notify("error", "Could not update", (error as Error).message);
-                }
-              }}
-              onOpenJob={setSelectedJob}
-            />
-          ) : null}
-
-          {view === "replies" ? <Replies replies={replies} /> : null}
-          {view === "settings" ? (
-            <Settings profile={profile} stats={stats} session={session} />
-          ) : null}
-        </main>
+        <div>
+          <TopBar
+            search={typed}
+            onSearch={setTyped}
+            onAdd={() => setAdding(true)}
+            onRun={runTask}
+            running={running}
+            pilot={pilot}
+            theme={theme}
+            onTheme={() => {
+              const next = theme === "dark" ? "light" : "dark";
+              applyTheme(next);
+              setTheme(next);
+            }}
+          />
+          <main id="main" ref={main}>
+            {view === "matches" ? (
+              <Matches
+                {...shared}
+                search={search}
+                jobId={jobId}
+                version={version}
+                onOpen={(id) => go("matches", id)}
+              />
+            ) : view === "applications" ? (
+              <Applications
+                search={search}
+                version={version}
+                onOpen={(id) => go("applications", id)}
+              />
+            ) : view === "answers" ? (
+              <Answers version={version} onChanged={changed} notify={notify} />
+            ) : view === "credit" ? (
+              <Credit version={version} onChanged={changed} notify={notify} />
+            ) : view === "settings" ? (
+              <Settings notify={notify} />
+            ) : view === "replies" ? (
+              <Replies
+                version={version}
+                live={Boolean(pilot?.email_live)}
+                onChanged={changed}
+                notify={notify}
+              />
+            ) : !today || !pilot ? (
+              error ? (
+                <LoadFailed detail={error} onRetry={() => void load()} />
+              ) : (
+                <Loading />
+              )
+            ) : view === "autopilot" ? (
+              <Autopilot pilot={pilot} onSaved={setPilot} notify={notify} />
+            ) : (
+              <Today {...shared} data={today} stats={stats} />
+            )}
+          </main>
+        </div>
       </div>
+      <TabBar view={view} />
 
-      <JobDrawer
-        jobId={selectedJob}
-        onClose={() => setSelectedJob(null)}
-        onChanged={refresh}
-        notify={notify}
-      />
-      <Toasts toasts={toasts} onDismiss={dismiss} />
-    </div>
+      {openPanel ? (
+        <Panel key={jobId} onClose={() => go(view)}>
+          <JobPanel {...shared} jobId={jobId} />
+          {messages}
+        </Panel>
+      ) : null}
+      {adding ? (
+        <Panel onClose={() => setAdding(false)}>
+          <AddJob
+            notify={notify}
+            onClose={() => setAdding(false)}
+            onAdded={(id) => {
+              setAdding(false);
+              changed();
+              go("matches", id);
+            }}
+          />
+          {messages}
+        </Panel>
+      ) : null}
+      {openPanel || adding ? null : messages}
+    </>
   );
 }

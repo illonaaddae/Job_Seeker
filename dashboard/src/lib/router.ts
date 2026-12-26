@@ -1,27 +1,42 @@
 /**
- * Hash routing, hand rolled.
+ * Hash routing, hand rolled: eight screens and a side panel do not need a
+ * router dependency, but a refresh should keep you where you were.
  *
- * Two routes and a drawer do not justify a router dependency, but they do
- * justify real URLs: refreshing the page should keep you where you were, and a
- * job you are reviewing should be linkable.
- *
- *   #/jobs            a view
- *   #/jobs/1420       a view with the review drawer open on that job
+ *   #/matches        a screen
+ *   #/matches/1420   the same screen with that job open
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+
+export const VIEWS = [
+  "today",
+  "matches",
+  "applications",
+  "replies",
+  "answers",
+  "autopilot",
+  "credit",
+  "settings",
+] as const;
+export type View = (typeof VIEWS)[number];
 
 export interface Route {
-  view: string;
+  view: View;
   jobId: number | null;
 }
 
+/** Links saved before the screens were renamed still work. */
+const OLD: Record<string, View> = { overview: "today", jobs: "matches" };
+
 function parse(hash: string): Route {
-  const [view = "overview", id] = hash.replace(/^#\/?/, "").split("/");
-  const jobId = id && /^\d+$/.test(id) ? Number(id) : null;
-  return { view: view || "overview", jobId };
+  const [name = "", id = ""] = hash.replace(/^#\/?/, "").split("/");
+  const view = OLD[name] ?? (VIEWS.find((known) => known === name) || "today");
+  return { view, jobId: /^\d+$/.test(id) ? Number(id) : null };
 }
 
-export function useRoute(): [Route, (route: Route) => void] {
+export const href = (view: View, jobId?: number | null) =>
+  `#/${view}${jobId ? `/${jobId}` : ""}`;
+
+export function useRoute(): [Route, (view: View, jobId?: number | null) => void] {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
 
   useEffect(() => {
@@ -30,11 +45,19 @@ export function useRoute(): [Route, (route: Route) => void] {
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
 
-  const navigate = (next: Route) => {
-    const hash = `#/${next.view}${next.jobId ? `/${next.jobId}` : ""}`;
-    if (window.location.hash !== hash) window.location.hash = hash;
-    else setRoute(next);
-  };
+  const go = useCallback((view: View, jobId?: number | null) => {
+    window.location.hash = href(view, jobId);
+  }, []);
+  return [route, go];
+}
 
-  return [route, navigate];
+export function useWide(query = "(min-width: 1061px)"): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setWide(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [query]);
+  return wide;
 }

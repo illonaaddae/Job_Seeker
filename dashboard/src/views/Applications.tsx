@@ -1,147 +1,127 @@
-import { CompanyMark, EmptyState, Segmented, StatusTag, Tag } from "../components/Primitives";
-import { IconCheck, IconSend } from "../components/Icons";
-import { relativeTime } from "../lib/format";
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import { ListNews, Pager, usePages, type Listed } from "../components/Pager";
+import { Loading, LoadFailed, Stale, PageHead, Tag } from "../components/Ui";
+import { when } from "../lib/format";
+import { STATUS_LABEL, stageOf } from "../lib/stage";
 import type { Application } from "../types";
 
-const FILTERS = ["draft", "approved", "sent", "replied", "interview", "rejected"];
+const ALWAYS = ["draft", "approved", "sent", "replied", "interview"];
+const WHEN_ANY = ["offer", "rejected", "ghosted", "failed", "withdrawn"];
 
 export function Applications({
-  applications,
-  counts,
-  filter,
-  onFilter,
-  onApprove,
-  onStatus,
-  onOpenJob,
+  search,
+  version,
+  onOpen,
 }: {
-  applications: Application[];
-  counts: Record<string, number>;
-  filter: string;
-  onFilter: (value: string) => void;
-  onApprove: (id: number) => void;
-  onStatus: (id: number, status: string) => void;
-  onOpenJob: (jobId: number) => void;
+  search: string;
+  version: number;
+  onOpen: (jobId: number) => void;
 }) {
-  const options = ["", ...FILTERS].map((value) => ({
-    key: value,
-    label: value ? value[0].toUpperCase() + value.slice(1) : "All",
-    count: counts[value || "all"] ?? 0,
-  }));
+  const [status, setStatus] = useState("");
+  const pages = usePages();
+  const { size, page, setPage } = pages;
+  const [data, setData] = useState<
+    ({ applications: Application[]; counts: Record<string, number> } & Listed) | null
+  >(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let stale = false;
+    api.applications({ status, search, limit: size, offset: page * size }).then(
+      (payload) => {
+        if (stale) return;
+        setData({ ...payload, start: page * size, shown: payload.applications.length });
+        // The last row of the last page may have just moved on.
+        if (page && !payload.applications.length) setPage(0);
+        setError("");
+      },
+      (problem: Error) => !stale && setError(problem.message),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [status, search, size, page, setPage, version, attempt]);
+  useEffect(() => setPage(0), [search, setPage]);
+
+  const counts = data?.counts ?? {};
+  const tabs = ["", ...ALWAYS, ...WHEN_ANY.filter((key) => counts[key])];
+  const rows = data?.applications ?? [];
 
   return (
-    <div>
-      <div className="region px-4 py-2 lg:px-6">
-        <div className="scroll-x -my-0.5 max-w-full py-0.5">
-          <div className="w-max">
-            <Segmented
-              options={options}
-              value={filter}
-              onChange={onFilter}
-              label="Application filter"
-            />
-          </div>
-        </div>
-      </div>
-
-      {!applications.length ? (
-        <div>
-          <EmptyState
-            icon={<IconSend size={16} />}
-            title={`Nothing is ${filter || "here"}`}
-            hint={
-              Object.entries(counts)
-                .filter(([key, value]) => key !== "all" && value > 0)
-                .map(([key, value]) => `${value} ${key}`)
-                .join(" · ") || "Draft an application from the job matches view first."
-            }
-          />
-        </div>
-      ) : (
-        <ul>
-          {applications.map((application) => (
-            <li key={application.id} className="region row px-4 py-3 lg:px-6">
-              <div className="flex flex-wrap items-start gap-3">
-                <CompanyMark name={application.job?.company_name ?? "?"} size={30} />
-
-                <div className="min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => application.job && onOpenJob(application.job.id)}
-                    className="max-w-full text-left"
-                  >
-                    <p className="text-body font-medium leading-tight text-ink hover:underline">
-                      {application.job?.title ?? `Application ${application.id}`}
-                    </p>
-                    <p className="mt-0.5 text-label text-muted">
-                      {application.job?.company_name}
-                      {application.recipient_email ? ` · ${application.recipient_email}` : ""}
-                    </p>
-                  </button>
-
-                  {application.tailored_summary ? (
-                    <p className="mt-2 max-w-[70ch] text-[0.8125rem] leading-relaxed text-ink-2">
-                      {application.tailored_summary}
-                    </p>
-                  ) : null}
-
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                    <StatusTag status={application.status} />
-                    <Tag tone={application.channel === "email" ? "info" : "warning"}>
-                      {application.channel === "email" ? "email" : "their portal"}
-                    </Tag>
-                    <Tag>{application.generator}</Tag>
-                    <Tag bare>
-                      {application.sent_at
-                        ? `sent ${relativeTime(application.sent_at)}`
-                        : `updated ${relativeTime(application.updated_at)}`}
-                    </Tag>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {application.channel === "portal" && application.status !== "sent" ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => application.job && onOpenJob(application.job.id)}
-                    >
-                      Apply pack
-                    </button>
-                  ) : null}
-                  {application.status === "draft" && application.channel === "email" ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => onApprove(application.id)}
-                    >
-                      <IconCheck size={13} />
-                      Approve
-                    </button>
-                  ) : null}
-                  {application.status === "sent" ? (
-                    <select
-                      className="control"
-                      defaultValue=""
-                      aria-label="Mark this application as"
-                      onChange={(event) =>
-                        event.target.value && onStatus(application.id, event.target.value)
-                      }
-                    >
-                      <option value="" disabled>
-                        Mark as
-                      </option>
-                      <option value="replied">Replied</option>
-                      <option value="interview">Interview</option>
-                      <option value="rejected">Rejected</option>
-                      <option value="ghosted">Ghosted</option>
-                    </select>
-                  ) : null}
-                </div>
-              </div>
-            </li>
+    <>
+      <PageHead title="Applications">
+        Everything you have applied to, with a copy of exactly what was sent.
+      </PageHead>
+      <div className="stack">
+        <div className="tabs" role="group" aria-label="Filter by stage">
+          {tabs.map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={status === key}
+              onClick={() => {
+                setStatus(key);
+                setPage(0);
+              }}
+            >
+              {key ? STATUS_LABEL(key) : "All"} {counts[key || "all"] ?? 0}
+            </button>
           ))}
-        </ul>
-      )}
-    </div>
+        </div>
+        {error && data ? <Stale detail={error} onRetry={() => setAttempt((n) => n + 1)} /> : null}
+        <ListNews data={data} what="Applications" />
+        {error && !data ? (
+          <LoadFailed detail={error} onRetry={() => setAttempt((n) => n + 1)} />
+        ) : !data ? (
+          <Loading />
+        ) : !rows.length ? (
+          <p className="card empty">
+            {search
+              ? "Nothing matches that."
+              : status
+                ? "None at this stage."
+                : "No applications yet. Open a match and press “Write my application”."}
+          </p>
+        ) : (
+          <section className="card">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Job</th>
+                  <th scope="col">Stage</th>
+                  <th scope="col">How</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Last change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const stage = stageOf(row);
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <button type="button" className="open" onClick={() => onOpen(row.job_id)}>
+                          {row.job?.title ?? "Job no longer listed"}
+                        </button>
+                        <small className="block">{row.job?.company_name}</small>
+                      </td>
+                      <td>
+                        <Tag dot={stage.dot}>{stage.label}</Tag>
+                      </td>
+                      <td className="wide">{row.channel === "email" ? "Email" : "Their form"}</td>
+                      <td className="wide">{Math.round(row.job?.score ?? 0)}</td>
+                      <td className="wide">{when(row.updated_at)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <Pager {...pages} total={data.total} shown={data.shown} what="Applications" />
+          </section>
+        )}
+      </div>
+    </>
   );
 }

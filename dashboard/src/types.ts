@@ -19,6 +19,8 @@ export type ApplicationStatus =
   | "ghosted"
   | "withdrawn";
 
+export type FormState = "" | "questions" | "needs_you" | "submitting" | "unclear" | "submitted";
+
 export interface ScoreBreakdown {
   score?: number;
   signals?: Record<string, number>;
@@ -45,6 +47,12 @@ export interface Application {
   generator: string;
   sent_at: string;
   notes: string;
+  form_state: FormState;
+  form_note: string;
+  /** JSON list of what was typed into the company's form. */
+  form_receipt: string;
+  /** Path of the picture taken before submitting, or "". */
+  form_shot: string;
   created_at: string;
   updated_at: string;
   job?: Job | null;
@@ -61,7 +69,8 @@ export interface Job {
   remote: number;
   employment_type: string;
   department: string;
-  description: string;
+  /** Only on the single job endpoint; lists leave it out. */
+  description?: string;
   salary: string;
   posted_at: string;
   company_id: number | null;
@@ -105,16 +114,6 @@ export interface Stats {
   next_followup: string | null;
 }
 
-export interface ActivityEvent {
-  id: number;
-  type: string;
-  message: string;
-  job_id: number | null;
-  application_id: number | null;
-  payload: Record<string, unknown>;
-  created_at: string;
-}
-
 export interface Reply {
   id: number;
   application_id: number | null;
@@ -123,17 +122,123 @@ export interface Reply {
   snippet: string;
   classification: string;
   received_at: string;
+  draft_subject: string;
+  draft_body: string;
+  draft_status: "none" | "draft" | "sending" | "unclear" | "sent" | "done" | "";
+  responded_at: string;
+  job_id: number | null;
+  company_name: string;
+  title: string;
 }
 
-export interface PendingFollowup {
+/** An application as the first screen lists it. */
+export interface TodayRow {
   id: number;
-  application_id: number;
   job_id: number;
-  sequence_no: number;
-  due_at: string;
-  recipient_email: string;
+  status: ApplicationStatus;
+  channel: "email" | "portal" | "referral";
+  form_state: FormState;
+  form_note: string;
+  sent_at: string;
+  notes: string;
+  updated_at: string;
   title: string;
   company_name: string;
+  location: string;
+  score: number;
+}
+
+export interface OpenQuestion {
+  id: number;
+  label: string;
+  kind: string;
+  options: string[];
+  reusable: boolean;
+  for: { company: string; title: string; job_id: number }[];
+}
+
+export interface KeptAnswer {
+  id: number;
+  key: string;
+  label: string;
+  kind: string;
+  options: string[];
+  answer: string;
+  answered_at: string;
+}
+
+export interface LongAnswer {
+  key: string;
+  question: string;
+  answer: string;
+}
+
+export interface AutopilotRules {
+  paused: boolean;
+  apply_online: boolean;
+  /** 0 means a person approves every application. */
+  auto_approve_score: number;
+  daily_limit: number;
+  accept_privacy: boolean;
+}
+
+export interface Autopilot {
+  rules: AutopilotRules;
+  /** Why forms cannot be submitted right now, or "". */
+  blocked_by: string;
+  email_live: boolean;
+  limits: { daily_max: number; score_min: number };
+  cooldown_days: number;
+  /** `on` is the switch on the AI credit page, `service` is what would write now. */
+  ai: { on: boolean; service: string | null; model: string; used: number; limit: number };
+  schedule: { installed: boolean; supported: boolean; at?: string; weekends?: boolean };
+  last_run: {
+    at: string;
+    live: boolean;
+    found?: number;
+    fits?: number;
+    written?: number;
+    applied?: number;
+  } | null;
+  sent_today: number;
+  /** Undecided matches, counted in bands of five. */
+  matches: { score: number; count: number }[];
+}
+
+/** Amounts are in dollars. */
+export interface Credit {
+  on: boolean;
+  left: number;
+  keep: number;
+  spent_today: number;
+  spent_month: number;
+  per_application: number;
+  /** Whether that comes from real spending yet. */
+  counted: boolean;
+  applications_left: number;
+  /** The service with a key, or "". */
+  service: string;
+  model: string;
+  working: boolean;
+  blocked: boolean;
+  calls_today: number;
+  calls_limit: number;
+}
+
+export interface Today {
+  questions: OpenQuestion[];
+  forms: TodayRow[];
+  drafts: TodayRow[];
+  drafts_total: number;
+  /** How many there are in all. The lists beside them are capped. */
+  forms_total: number;
+  replies_total: number;
+  sent_total: number;
+  replies: Reply[];
+  sent: TodayRow[];
+  queued: number;
+  week: { day: string; n: number }[];
+  autopilot: Autopilot;
 }
 
 export interface ReadinessCheck {

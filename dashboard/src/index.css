@@ -1,698 +1,905 @@
 @import "tailwindcss";
 
-/* ---------------------------------------------------------------------------
-   Type
+/* The design system. DESIGN.md explains the choices; the values live here. */
 
-   One family carries the whole product. A dashboard has more type elements
-   than a brand page (headings, buttons, labels, table cells, data), so a
-   display/body pairing only adds noise here; a well tuned sans does all of it.
-   Inter is the face the Linear design system names as its own substitute, and
-   it is already self hosted, so no request leaves the machine.
-
-   JetBrains Mono is kept, but only for measurement: match scores, counts,
-   identifiers. Mono as a costume for "technical" is not a use.
-   --------------------------------------------------------------------------- */
 @font-face {
-  font-family: "Inter var";
-  src: url("/fonts/Inter.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-ext.woff2") format("woff2");
+  font-weight: 300 900;
   font-display: swap;
-  font-style: normal;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF,
+    U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
-  font-family: "JetBrains Mono";
-  src: url("/fonts/JetBrainsMono.woff2") format("woff2");
-  font-weight: 100 800;
+  font-family: "Figtree";
+  src: url("/fonts/Figtree.woff2") format("woff2");
+  font-weight: 300 900;
   font-display: swap;
-  font-style: normal;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* Dark mode is driven by a class on <html>, set before paint in index.html. */
+/* Dark mode is a class on <html>, set before paint in index.html. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ---------------------------------------------------------------------------
-   Surface ladder
-
-   Hierarchy is carried by four surface steps and three hairline weights, not
-   by shadow. On a near black canvas a drop shadow is invisible, so depth has
-   to live in the steps or it does not exist at all. Shadow is reserved for
-   the three things that genuinely float above the plane: the run menu, the
-   review drawer, and toasts.
-   --------------------------------------------------------------------------- */
 :root {
-  /* Light is the inverse of the ladder, same structure, same accent. The dark
-     values are the design system's own; the light ones extend it, because the
-     source system documents no light theme. */
-  /* The ladder is spread wider than a straight inversion would give it. At
-     #f7f8f8 canvas against #f4f5f6 controls the steps were ~1.2 L* apart and a
-     search field had no figure/ground at all. */
-  --canvas: #f1f2f4;
-  --surface: #ffffff;
-  --surface-2: #f7f8f9;
-  --surface-3: #edeef1;
-  --surface-4: #e1e3e8;
-  --line: #dcdee3;
-  --line-strong: #c8cbd2;
-  --line-tertiary: #b4b8c1;
-
-  --ink: #131416;
-  --ink-2: #3b3f45;
-  --muted: #64696e;
-  /* Non-text only. See the note on --ink-tertiary below. */
-  --ink-tertiary: #9096a0;
-
-  --accent: #5e6ad2;
-  --accent-hover: #4d59c4;
-  --accent-focus: #5e69d1;
-  --accent-ink: #ffffff;
-  --accent-soft: #eceefb;
-
-  /* Status hues. The source system keeps its marketing canvas to one accent,
-     and documents that the product surface carries a wider label palette for
-     priorities and states. A review queue is that product surface: the state
-     of a row is the thing being scanned. These are used as a 6px glyph beside
-     neutral text, never as a filled chip, so the accent stays scarce. */
-  --st-blue: #2b6cb8;
-  --st-green: #0f7a4f;
-  --st-amber: #8a5a00;
-  --st-orange: #a2510f;
-  --st-red: #bf2a2a;
-  --st-violet: #5b46c4;
-  --st-grey: #8b9096;
-
-  --positive: var(--st-green);
-  --warning: var(--st-amber);
-  --danger: var(--st-red);
-
-  --scrim: rgb(16 20 25 / 0.32);
-  --shadow-pop: 0 6px 12px -6px rgb(16 20 25 / 0.14), 0 18px 36px -18px rgb(16 20 25 / 0.22);
-  /* The faint top edge that gives a lifted panel its rendered feel. */
-  --edge: inset 0 1px 0 rgb(255 255 255 / 0.7);
+  color-scheme: light;
+  --bg: #f6f4f5;
+  --card: #ffffff;
+  --tint: #f5eef2;
+  --line: #e6e1e4;
+  --field: #8b8087;
+  --ink: #1b1518;
+  --soft: #645a60;
+  --brand: #4a2140;
+  --brand-2: #623055;
+  --on: #ffffff;
+  --deep: #4a2140;
+  --on-deep: #ffffff;
+  --on-deep-soft: #e8d5df;
+  --spark: #f6b196;
+  --warm: #e9855d;
+  --warm-bg: #fdeee7;
+  --ok: #1e6b3f;
+  --wait: #8a4f00;
+  --bad: #b42318;
+  --scrim: rgb(27 21 24 / 0.5);
+  --up: 0 1px 2px rgb(27 21 24 / 0.06);
+  --float: 0 12px 32px rgb(27 21 24 / 0.2);
 }
 
 .dark {
-  --canvas: #010102;
-  --surface: #0f1011;
-  --surface-2: #141516;
-  --surface-3: #18191a;
-  --surface-4: #191a1b;
-  --line: #23252a;
-  --line-strong: #34343a;
-  --line-tertiary: #3e3e44;
-
-  --ink: #f7f8f8;
-  --ink-2: #d0d6e0;
-  --muted: #8a8f98;
-  /* Non-text only.
-
-     This is the source system's quaternary ink and it is a real colour, but it
-     is not a text colour: 3.3:1 on --surface in dark and 2.98:1 on white in
-     light, so it fails the 4.5:1 body floor in both themes and misses even the
-     3:1 large-text floor in light. Column headers, ages, sources and meta all
-     used it and the light theme was measurably illegible. Every one of those
-     moved to --muted (5.9:1 dark, 5.0:1 light). Keep this for icon strokes,
-     disabled glyphs and hairline-adjacent marks. */
-  --ink-tertiary: #62666d;
-
-  --accent: #5e6ad2;
-  --accent-hover: #828fff;
-  --accent-focus: #5e69d1;
-  --accent-ink: #ffffff;
-  --accent-soft: #1c1e33;
-
-  --st-blue: #4ea7fc;
-  --st-green: #4cb782;
-  --st-amber: #f2c94c;
-  --st-orange: #f2994a;
-  --st-red: #eb5757;
-  --st-violet: #b59aff;
-  --st-grey: #8a8f98;
-
-  /* The overlay is black in both themes. Mixing it from --ink tinted the
-     whole page white in dark mode, which is the opposite of a scrim. */
+  color-scheme: dark;
+  --bg: #141113;
+  --card: #1f1a1d;
+  --tint: #2c2429;
+  --line: #373034;
+  --ink: #f5eff2;
+  --soft: #b8abb2;
+  --brand: #f4b196;
+  --brand-2: #ffc6b0;
+  --on: #24131f;
+  --deep: #3a1c33;
+  --warm-bg: #3b251d;
+  --ok: #7fd3a2;
+  --wait: #f2bd6b;
+  --bad: #ff9a8f;
   --scrim: rgb(0 0 0 / 0.6);
-  --shadow-pop: 0 6px 12px -6px rgb(0 0 0 / 0.5), 0 24px 48px -24px rgb(0 0 0 / 0.8);
-  --edge: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --up: none;
+  --float: 0 12px 32px rgb(0 0 0 / 0.6);
 }
 
 @theme inline {
-  --color-canvas: var(--canvas);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-surface-3: var(--surface-3);
-  --color-surface-4: var(--surface-4);
-  --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
-  --color-line-tertiary: var(--line-tertiary);
-  --color-ink: var(--ink);
-  --color-ink-2: var(--ink-2);
-  --color-muted: var(--muted);
-  --color-ink-tertiary: var(--ink-tertiary);
-  --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-ink: var(--accent-ink);
-  --color-accent-soft: var(--accent-soft);
-  --color-positive: var(--positive);
-  --color-warning: var(--warning);
-  --color-danger: var(--danger);
-
-  --font-sans: "Inter var", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-
-  /* Fixed scale, not fluid: product UI is viewed at a consistent size, and a
-     heading that shrinks inside a panel looks worse, not more responsive.
-
-     The first cut of this scale ran 11px to 17px, which gave the page no
-     hierarchy at all: the view title came out the same size as a section
-     heading and every secondary string was 11px grey. The steps below hold a
-     ~1.18 ratio and, more importantly, the levels differ in weight and colour
-     as well as size, so something actually leads. */
-  --text-figure: 1.625rem;
-  --text-figure--line-height: 1;
-  --text-figure--letter-spacing: -0.028em;
-  --text-display: 1.375rem;
-  --text-display--line-height: 1.2;
-  --text-display--letter-spacing: -0.021em;
-  --text-title: 1rem;
-  --text-title--line-height: 1.35;
-  --text-title--letter-spacing: -0.013em;
-  --text-body: 0.875rem;
-  --text-body--line-height: 1.5;
-  --text-body--letter-spacing: -0.006em;
-  --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.45;
-  --text-label: 0.75rem;
-  --text-label--line-height: 1.35;
-  --text-micro: 0.6875rem;
-  --text-micro--line-height: 1.3;
-
-  --radius-chip: 4px;
-  --radius-tag: 6px;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-panel: 16px;
+  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --color-soft: var(--soft);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
 }
 
 @layer base {
+  * {
+    min-width: 0;
+  }
   html {
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    scroll-padding-top: 84px;
   }
-
   body {
-    background-color: var(--canvas);
+    background: var(--bg);
     color: var(--ink);
-    font-family: var(--font-sans);
-    /* Every figure in a dashboard is data. Lining and tabular means a column
-       of scores stays a column and a lone 0 does not sit at x-height. */
-    font-variant-numeric: lining-nums tabular-nums;
-    font-synthesis-weight: none;
-    font-size: 0.875rem;
+    font-size: 16px;
     line-height: 1.5;
-    letter-spacing: -0.006em;
+    overflow-x: clip;
   }
-
-  /* Negative tracking scales with size, the way the source system does it:
-     hard at display, gone by the time type reaches label sizes. */
   h1 {
-    font-size: 1.25rem;
-    line-height: 1.2;
-    letter-spacing: -0.021em;
-    font-weight: 620;
+    font-size: clamp(28px, 4vw, 38px);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
   }
-  @media (min-width: 1024px) {
-    h1 {
-      font-size: var(--text-display);
-    }
+  /* Focused only by script when the screen changes, never by Tab. */
+  h1:focus-visible {
+    outline: 0;
   }
   h2 {
-    font-size: var(--text-title);
-    line-height: 1.35;
-    letter-spacing: -0.013em;
-    font-weight: 600;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.3;
   }
   h3 {
-    font-size: var(--text-body);
-    line-height: 1.4;
-    letter-spacing: -0.008em;
-    font-weight: 560;
+    font-weight: 700;
   }
-
-  /* A large tabular figure.
-
-     This was 30px JetBrains Mono, which made a numeral the loudest voice on
-     the page and contradicted three authorities at once: OWN-WORLD's "Inter
-     alone", the pinned system's mono spec (13px/400, code and ID tokens only),
-     and this project's own refusal of mono-as-costume. Inter's tabular figures
-     align just as well. Mono stays where a number is a small measurement being
-     compared: the match score, segmented counts, identifiers. */
-  .figure {
-    font-family: var(--font-sans);
-    font-size: var(--text-figure);
-    line-height: 1;
-    letter-spacing: -0.028em;
-    font-weight: 620;
-    font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: "tnum";
+  small {
+    font-size: 14px;
+    color: var(--soft);
   }
-
-  .tabular {
-    font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: "tnum";
+  b {
+    font-weight: 600;
   }
-
-  /* The parts of the page nobody draws still carry the design. */
-  ::selection {
-    background: color-mix(in oklab, var(--accent) 34%, transparent);
-    color: var(--ink);
+  button {
+    cursor: pointer;
   }
-
-  * {
-    caret-color: var(--accent);
+  button:disabled {
+    cursor: not-allowed;
   }
-
-  ::-webkit-scrollbar {
-    width: 11px;
-    height: 11px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: var(--line-strong);
-    border: 3px solid transparent;
-    background-clip: content-box;
-    border-radius: 999px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--line-tertiary);
-    background-clip: content-box;
-  }
-  * {
-    scrollbar-color: var(--line-strong) transparent;
-  }
-
-  /* Depth level 4 in the source system: a 2px accent ring at half strength. */
-  /* No border-radius here: the outline follows the element's own corners, and
-     forcing 3px squared off every button and card on keyboard focus. */
   :focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--accent-focus) 55%, transparent);
-    outline-offset: 1px;
+    outline: 3px solid var(--brand);
+    outline-offset: 2px;
   }
-
-  a {
-    color: var(--accent);
-    text-underline-offset: 3px;
-    text-decoration-thickness: 1px;
+  input[type="radio"],
+  input[type="checkbox"] {
+    accent-color: var(--brand);
+    width: 20px;
+    height: 20px;
+    flex: none;
   }
-
-  /* Native controls ship with no design system. Give the one we use ours. */
-  select.control {
-    appearance: none;
-    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-      linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-    background-position: calc(100% - 15px) center, calc(100% - 10px) center;
-    background-size: 5px 5px, 5px 5px;
-    background-repeat: no-repeat;
-    padding-right: 26px;
+  input[type="range"] {
+    width: 100%;
+    height: 44px;
+    accent-color: var(--brand);
   }
 }
 
 @layer components {
-  /* --- regions ------------------------------------------------------------ */
-
-  /* The page is one continuous surface divided by hairlines, not a tray of
-     floating cards.
-
-     The first cut of this dashboard was six rounded panels on a flat field,
-     which is the templated look every generated dashboard has: card chrome
-     doubles every border, eats the outer gutter twice, and on a phone left
-     about a third of the viewport to padding. The source system's marketing
-     pages use cards; its product does not, and this is the product. Elevation
-     is reserved for things that genuinely float (`.pop`). */
-  .region {
-    border-bottom: 1px solid var(--line);
+  /* shell */
+  .app {
+    display: grid;
+    grid-template-columns: 252px minmax(0, 1fr);
+    min-height: 100dvh;
   }
-  .region-pad {
-    padding: 1rem;
+  .side {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    padding: 18px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow: auto;
   }
-  @media (min-width: 1024px) {
-    .region-pad {
-      padding: 1.25rem 1.5rem;
-    }
-  }
-
-  /* The secondary column on wide screens. A hairline, not a card. */
-  .rail {
-    border-top: 1px solid var(--line);
-  }
-  @media (min-width: 1280px) {
-    .rail {
-      border-top: 0;
-      border-left: 1px solid var(--line);
-    }
-  }
-
-  /* --- containers --------------------------------------------------------- */
-
-  /* A panel is a step up the ladder plus a hairline. No shadow: the lift is
-     the surface change. */
-  .panel {
-    background-color: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-card);
-    box-shadow: var(--edge);
-  }
-
-  .panel-flush {
-    background-color: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-card);
-    box-shadow: var(--edge);
-    overflow: hidden;
-  }
-
-  /* Genuinely floating: menus, the drawer, toasts. These need to read as
-     above the plane, so they are the only places shadow is spent. */
-  .pop {
-    background-color: var(--surface-2);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-card);
-    box-shadow: var(--shadow-pop), var(--edge);
-  }
-
-  /* --- labels ------------------------------------------------------------- */
-
-  /* A field or column label. Not a decorative kicker above a heading: those
-     are gone, and headings carry their own weight. */
-  .label {
-    font-size: var(--text-label);
-    line-height: 1.35;
-    font-weight: 500;
-    color: var(--muted);
-    letter-spacing: 0;
-  }
-
-  .th {
-    font-size: var(--text-micro);
-    line-height: 1.3;
-    font-weight: 550;
-    color: var(--muted);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-  }
-
-  /* --- tags --------------------------------------------------------------- */
-
-  /* One tag shape for the whole product. Semantics ride in a 6px glyph, never
-     in a filled background, so a row with a status, a source and a remote flag
-     reads as one vocabulary instead of three competing pills. */
-  .tag {
-    display: inline-flex;
+  .logo {
+    display: flex;
     align-items: center;
-    flex-wrap: nowrap;
-    gap: 0.375rem;
-    border-radius: var(--radius-tag);
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--ink-2);
-    padding: 0.1875rem 0.4375rem;
-    font-size: var(--text-label);
-    line-height: 1.35;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 18px;
+    padding: 2px 8px 16px;
+  }
+  .nav-group {
+    font-size: 13px;
+    color: var(--soft);
+    padding: 14px 12px 4px;
+  }
+  .nav a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 12px;
+    color: var(--soft);
     font-weight: 500;
-    white-space: nowrap;
-    max-width: 100%;
   }
-  /* Without this the label can force the tag wider than its container and the
-     glyph gets pushed onto a second line, which is what made the writer tag in
-     the top bar twice the height of its neighbours. */
-  .tag > .clip {
-    min-width: 0;
+  .nav a:hover {
+    background: var(--tint);
+    color: var(--ink);
   }
-  .tag > svg {
-    flex-shrink: 0;
+  .nav a[aria-current] {
+    background: var(--card);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--up);
+  }
+  .count {
+    margin-left: auto;
+    font-size: 13px;
+    font-weight: 700;
+    background: var(--warm-bg);
+    color: var(--ink);
+    border-radius: 99px;
+    padding: 1px 9px;
+  }
+  .pilot {
+    margin-top: auto;
+    background: var(--deep);
+    color: var(--on-deep);
+    border-radius: 18px;
+    padding: 16px;
+  }
+  .pilot small {
+    color: var(--on-deep-soft);
+    display: block;
+    margin: 2px 0 12px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 32px;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg);
+  }
+  .top form {
+    flex: 0 1 420px;
+  }
+  main {
+    padding: 10px 32px 72px;
+    max-width: 1240px;
+  }
+  .lead {
+    color: var(--soft);
+    margin-top: 6px;
+    max-width: 64ch;
+  }
+  .tabbar {
+    display: none;
   }
 
-  .tag-bare {
-    background: transparent;
-    border-color: transparent;
-    padding-inline: 0;
-    color: var(--muted);
+  /* containers */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 22px 24px;
+    box-shadow: var(--up);
+  }
+  .stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    margin-top: 22px;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .acts {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .say {
+    background: var(--tint);
+    border-radius: 14px;
+    padding: 16px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .empty {
+    padding: 26px 12px;
+    text-align: center;
   }
 
-  .tag-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    flex-shrink: 0;
-    background: currentColor;
-  }
-
-  /* --- buttons ------------------------------------------------------------ */
-
-  /* 8px corners, 8px/14px padding: the source system's compact button spec.
-     Never a pill. */
+  /* controls */
   .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 0.375rem;
-    border-radius: var(--radius-control);
-    font-size: var(--text-sm);
-    font-weight: 510;
-    letter-spacing: 0;
-    padding: 0.5rem 0.875rem;
-    min-height: 32px;
-    border: 1px solid transparent;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      color 140ms ease;
-    cursor: pointer;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 18px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 15px;
     white-space: nowrap;
+    box-shadow: var(--up);
+    transition:
+      background-color 0.15s,
+      transform 0.15s;
   }
-  .btn:disabled {
+  .btn[aria-disabled="true"] {
+    background: var(--tint);
+    color: var(--soft);
+    border-color: transparent;
+    box-shadow: none;
     cursor: not-allowed;
   }
-  /* Desaturate rather than fade: at 0.45 opacity the primary button's label
-     fell to roughly 2.6:1 and read as a rendering fault. */
-  .btn-primary:disabled {
-    background-color: var(--surface-4);
-    color: var(--muted);
+  .btn:hover:not(:disabled) {
+    background: var(--tint);
   }
-  .btn-secondary:disabled,
-  .btn-quiet:disabled {
-    opacity: 0.6;
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
   }
-
-  .btn-sm {
-    min-height: 26px;
-    padding: 0.1875rem 0.5rem;
-    font-size: var(--text-micro);
-    gap: 0.3rem;
+  .btn:disabled {
+    background: var(--tint);
+    color: var(--soft);
+    border-color: transparent;
+    box-shadow: none;
   }
-
-  /* The accent is spent here, on focus, on the brand mark, and on the current
-     selection. Nowhere else. */
-  .btn-primary {
-    background-color: var(--accent);
-    color: var(--accent-ink);
+  .btn-main:not(:disabled) {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--on);
   }
-  .btn-primary:hover:not(:disabled) {
-    background-color: var(--accent-hover);
+  .btn-main:hover:not(:disabled) {
+    background: var(--brand-2);
   }
-  .btn-primary:active:not(:disabled) {
-    background-color: var(--accent-focus);
+  .btn-icon {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border-radius: 12px;
+    flex: none;
   }
-
-  .btn-secondary {
-    background-color: var(--surface-2);
-    border-color: var(--line);
-    color: var(--ink);
+  .btn-icon:hover {
+    background: var(--tint);
   }
-  .btn-secondary:hover:not(:disabled) {
-    background-color: var(--surface-3);
-    border-color: var(--line-strong);
-  }
-
-  .btn-quiet {
-    background-color: transparent;
-    color: var(--muted);
-  }
-  .btn-quiet:hover:not(:disabled) {
-    background-color: var(--surface-2);
-    color: var(--ink);
-  }
-
-  /* --- inputs ------------------------------------------------------------- */
-
-  .control {
-    background-color: var(--surface-2);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-control);
-    color: var(--ink);
-    font-size: var(--text-sm);
-    padding: 0.4375rem 0.625rem;
-    min-height: 32px;
-    transition:
-      border-color 140ms ease,
-      background-color 140ms ease;
-  }
-  .control::placeholder {
-    color: var(--muted);
-  }
-  .control:hover:not(:disabled) {
-    border-color: var(--line-strong);
-  }
-  .control:focus,
-  .control:focus-within {
-    outline: 2px solid color-mix(in oklab, var(--accent-focus) 55%, transparent);
-    outline-offset: 1px;
-    border-color: var(--line-strong);
-  }
-  .control:disabled {
-    opacity: 0.5;
-  }
-
-  /* --- segmented control -------------------------------------------------- */
-
-  /* Selection is a surface lift, not an accent fill. Five accent filled pills
-     in a row all claim to be the primary action; one lifted segment in a
-     recessed track claims only to be current. */
-  .segmented {
+  .link {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-control);
+    gap: 6px;
+    min-height: 44px;
+    font-weight: 600;
+    font-size: 15px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
-
-  .segment {
-    display: inline-flex;
+  .field {
+    width: 100%;
+    min-height: 46px;
+    border: 1px solid var(--field);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--ink);
+    padding: 10px 14px;
+    font-size: 16px;
+  }
+  .field::placeholder {
+    color: var(--soft);
+  }
+  .lab {
+    display: block;
+    font-weight: 600;
+    margin: 16px 0 6px;
+  }
+  .chk {
+    display: flex;
+    gap: 12px;
     align-items: center;
-    gap: 0.375rem;
-    border-radius: 6px;
-    padding: 0.25rem 0.625rem;
-    min-height: 26px;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    color: var(--muted);
-    background: transparent;
+    min-height: 48px;
+    padding: 6px 0;
     cursor: pointer;
-    transition:
-      background-color 140ms ease,
-      color 140ms ease;
-    white-space: nowrap;
   }
-  .segment:hover:not([aria-pressed="true"]):not(:disabled) {
-    color: var(--ink-2);
-  }
-  .segment[aria-pressed="true"] {
-    background: var(--surface-4);
-    color: var(--ink);
-    box-shadow: var(--edge);
-  }
-
-  /* --- rows --------------------------------------------------------------- */
-
-  .row {
-    transition: background-color 120ms ease;
-  }
-  .row:hover {
-    background-color: var(--surface-2);
-  }
-
-  /* The current row is marked by an accent rail, which reads at a glance down
-     a long table without tinting the whole row. */
-  .row-current {
-    background-color: var(--surface-2);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
-  /* Long cell content is trimmed by the browser, at the width the browser
-     actually has. Counting characters in JS cannot know that width, which is
-     how a location cell ends up reading "San Francisco, CA • New Y...". */
-  .clip {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* A horizontal scroller that says so. A row of tabs or a wide table that
-     runs off the edge with no affordance reads as broken content rather than
-     as scrollable, which is how the mobile nav lost Replies and Profile. */
-  .scroll-x {
+  .tabs {
+    display: flex;
+    gap: 6px;
     overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 16px), transparent);
+    padding: 4px;
+    margin: -4px;
   }
-  .scroll-x::-webkit-scrollbar {
+  .tabs button {
+    flex: none;
+    min-height: 44px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    padding: 0 14px;
+    font-weight: 600;
+    font-size: 15px;
+    color: var(--soft);
+  }
+  .tabs button[aria-pressed="true"] {
+    background: var(--card);
+    border-color: var(--field);
+    color: var(--ink);
+  }
+  .choices {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .choices label {
+    border: 1px solid var(--field);
+    border-radius: 16px;
+    padding: 16px;
+    cursor: pointer;
+    display: flex;
+    gap: 12px;
+  }
+  .choices label:has(:checked) {
+    border-color: var(--brand);
+    box-shadow: inset 0 0 0 1px var(--brand);
+    background: var(--tint);
+  }
+
+  /* lists */
+  .rows > li {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    padding: 15px 0;
+    border-top: 1px solid var(--line);
+  }
+  .rows > li:first-child {
+    border: 0;
+  }
+  .grow {
+    flex: 1 1 0%;
+  }
+  .mark {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    background: var(--tint);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    font-size: 14px;
+    flex: none;
+  }
+  .need {
+    padding: 18px 0;
+    border-top: 1px solid var(--line);
+  }
+  h2 + .need {
+    border: 0;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .tag::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--dot, var(--field));
+  }
+  .pick {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    width: 100%;
+    text-align: left;
+    padding: 14px;
+    border: 1px solid transparent;
+    border-radius: 16px;
+  }
+  .pick:hover {
+    background: var(--tint);
+  }
+  .pick[aria-pressed="true"] {
+    background: var(--tint);
+    border-color: var(--brand);
+  }
+  .score {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .kv > div {
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+  .kv > div:first-child {
+    border: 0;
+  }
+  .kv dt {
+    font-size: 14px;
+    color: var(--soft);
+  }
+  .kv dd {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    font-weight: 700;
+    cursor: pointer;
+    list-style: none;
+  }
+  details > summary::-webkit-details-marker {
     display: none;
   }
-  /* No mask once everything fits, or the first and last item stay dimmed. */
-  @media (min-width: 1024px) {
-    .scroll-x {
-      mask-image: none;
+  details > summary svg {
+    transition: transform 0.15s;
+  }
+  details[open] > summary svg {
+    transform: rotate(180deg);
+  }
+
+  /* run strip */
+  .run {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .run li {
+    border-radius: 16px;
+    padding: 16px;
+    background: var(--tint);
+    display: flex;
+    flex-direction: column;
+    min-height: 124px;
+  }
+  .run b {
+    font-size: 34px;
+    line-height: 1;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-top: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .run span {
+    font-size: 14px;
+    margin-top: 4px;
+  }
+  .run .go {
+    background: var(--deep);
+    color: var(--on-deep);
+  }
+  .run .go small {
+    color: var(--on-deep-soft);
+  }
+  .run .ask {
+    background: var(--warm-bg);
+  }
+
+  /* score parts and the score histogram */
+  .sig li {
+    display: grid;
+    grid-template-columns: 84px 1fr 66px;
+    gap: 12px;
+    align-items: center;
+    font-size: 14px;
+    padding: 5px 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .bar {
+    height: 8px;
+    border-radius: 9px;
+    background: var(--tint);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    background: var(--warm);
+    border-radius: 9px;
+  }
+  .hist {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 6px;
+    height: 150px;
+    margin-top: 16px;
+  }
+  .hist div {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    text-align: center;
+    font-size: 13px;
+  }
+  .hist i {
+    display: block;
+    min-height: 3px;
+    border-radius: 8px 8px 3px 3px;
+    background: var(--line);
+    transition: background-color 0.15s;
+  }
+  .hist .on i {
+    background: var(--warm);
+  }
+
+  table {
+    width: 100%;
+    font-size: 15px;
+  }
+  /* The head is a solid band, so the columns are named before the rows start. */
+  th {
+    background: var(--deep);
+    color: var(--on-deep);
+    font-size: 17px;
+    font-weight: 700;
+    text-align: left;
+    white-space: nowrap;
+    padding: 16px;
+  }
+  th:first-child {
+    border-radius: 14px 0 0 14px;
+  }
+  th:last-child {
+    border-radius: 0 14px 14px 0;
+  }
+  tbody tr:first-child td {
+    border-top: 0;
+  }
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    padding: 16px;
+    border-top: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  .pager label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pager select {
+    width: auto;
+  }
+  .pager nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .number {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    font-weight: 600;
+  }
+  button.number:hover {
+    background: var(--tint);
+  }
+  .number[aria-current] {
+    background: var(--brand);
+    color: var(--on);
+  }
+  button.number[aria-current]:hover {
+    background: var(--brand-2);
+  }
+  td {
+    padding: 14px 16px;
+    border-top: 1px solid var(--line);
+  }
+  tbody tr {
+    position: relative;
+  }
+  tbody tr:hover {
+    background: var(--tint);
+  }
+  td .open {
+    font-weight: 600;
+    text-align: left;
+  }
+  td .open::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  /* things that float */
+  .panel {
+    margin: 0 0 0 auto;
+    height: 100dvh;
+    max-height: none;
+    width: min(600px, 100vw);
+    max-width: none;
+    border: 0;
+    background: var(--card);
+    color: var(--ink);
+    padding: 14px 26px 32px;
+    overflow: auto;
+  }
+  .panel::backdrop {
+    background: var(--scrim);
+  }
+  .panel[open] {
+    animation: panel-in 0.22s cubic-bezier(0.2, 0, 0, 1);
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 5;
+    width: min(340px, calc(100vw - 32px));
+    padding: 8px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: var(--float);
+  }
+  .menu button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 12px;
+  }
+  .menu button:disabled {
+    color: var(--soft);
+  }
+  .menu button:hover:not(:disabled) {
+    background: var(--tint);
+  }
+  .toasts {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    translate: -50% 0;
+    z-index: 20;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+  }
+  .toasts > div {
+    display: grid;
+    justify-items: center;
+  }
+  .toast {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--deep);
+    color: var(--on-deep);
+    border-radius: 14px;
+    padding: 8px 8px 8px 18px;
+    box-shadow: var(--float);
+  }
+  .toast button {
+    color: var(--spark);
+    font-weight: 700;
+    min-height: 44px;
+    padding: 0 10px;
+    flex: none;
+  }
+  .toast :focus-visible {
+    outline-color: var(--spark);
+  }
+
+  .skip {
+    position: absolute;
+    left: -999px;
+  }
+  .skip:focus {
+    left: 12px;
+    top: 12px;
+    z-index: 9;
+    background: var(--card);
+    padding: 12px;
+  }
+}
+
+@layer components {
+  @media (max-width: 1060px) {
+    .two,
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 860px) {
+    .app {
+      display: block;
+    }
+    .side,
+    thead,
+    td.wide {
+      display: none;
+    }
+    .top {
+      padding: 10px 16px;
+    }
+    main {
+      padding: 8px 16px 110px;
+    }
+    .card {
+      padding: 18px;
+    }
+    .panel {
+      padding: 10px 18px 32px;
+    }
+    .pager {
+      padding: 16px 0 0;
+    }
+    .pager nav {
+      margin: 0 auto;
+    }
+    .pager nav .btn {
+      padding: 0 12px;
+    }
+    .run {
+      grid-template-columns: 1fr 1fr;
+    }
+    .choices {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .tabbar {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      position: fixed;
+      inset: auto 0 0;
+      z-index: 4;
+      background: var(--card);
+      border-top: 1px solid var(--line);
+      padding: 6px 6px max(6px, env(safe-area-inset-bottom));
+    }
+    .tabbar a {
+      display: grid;
+      justify-items: center;
+      gap: 2px;
+      padding: 6px 0;
+      font-size: 13px;
+      color: var(--soft);
+      border-radius: 12px;
+    }
+    .tabbar a[aria-current] {
+      color: var(--ink);
+      font-weight: 700;
+      background: var(--tint);
+    }
+    .toasts {
+      bottom: 88px;
+    }
+    /* Buttons sit to the right of Run, so the menu spans the screen instead. */
+    .menu {
+      position: fixed;
+      inset: 72px 16px auto;
+      width: auto;
+      max-height: calc(100dvh - 172px);
+      overflow: auto;
+    }
+    tbody tr {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      padding: 14px 0;
+      border-top: 1px solid var(--line);
+    }
+    tbody tr:first-child {
+      border: 0;
+    }
+    td {
+      border: 0;
+      padding: 0;
+    }
+    .rows > li.wrap {
+      flex-wrap: wrap;
+    }
+    .rows > li.wrap .acts {
+      width: 100%;
     }
   }
 }
 
-/* ---------------------------------------------------------------------------
-   Motion
-
-   Product loads into a task. There is no entrance choreography here: the only
-   authored motion is a surface arriving, which is a state change the user
-   caused. 160-220ms, exponential ease out, from an already visible default.
-   --------------------------------------------------------------------------- */
-@keyframes drawer-in {
+@keyframes panel-in {
   from {
-    transform: translateX(1.5rem);
+    transform: translateX(40px);
     opacity: 0;
   }
-  to {
-    transform: none;
-    opacity: 1;
-  }
-}
-
-@keyframes scrim-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes pop-in {
-  from {
-    transform: translateY(-4px) scale(0.985);
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
-}
-
-.animate-drawer {
-  animation: drawer-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.animate-scrim {
-  animation: scrim-in 180ms ease-out both;
-}
-.animate-pop {
-  animation: pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+  *::after,
+  *::backdrop {
+    animation: none !important;
+    transition: none !important;
   }
 }

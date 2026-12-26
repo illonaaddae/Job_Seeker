@@ -1,15 +1,20 @@
 import type {
-  ActivityEvent,
   Application,
+  ApplyPack,
+  Autopilot,
+  AutopilotRules,
   Contact,
+  Credit,
   Job,
-  PendingFollowup,
+  KeptAnswer,
+  LongAnswer,
+  OpenQuestion,
   Profile,
   Reply,
   SessionState,
-  ApplyPack,
   Stats,
   TaskStatus,
+  Today,
 } from "./types";
 
 const TOKEN_KEY = "jobseeker.token";
@@ -116,7 +121,7 @@ export const api = {
       }
     });
     const suffix = params.toString();
-    return request<{ jobs: Job[] }>(`/api/jobs${suffix ? `?${suffix}` : ""}`);
+    return request<{ jobs: Job[]; total: number }>(`/api/jobs${suffix ? `?${suffix}` : ""}`);
   },
 
   job: (id: number) =>
@@ -127,14 +132,43 @@ export const api = {
       contacts: Contact[];
     }>(`/api/jobs/${id}`),
 
-  applications: (status?: string) =>
-    request<{ applications: Application[]; counts: Record<string, number> }>(
-      `/api/applications${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+  applications: (query: { status: string; search: string; limit: number; offset: number }) =>
+    request<{ applications: Application[]; counts: Record<string, number>; total: number }>(
+      `/api/applications?${new URLSearchParams(
+        Object.entries(query)
+          .filter(([, value]) => value !== "")
+          .map(([key, value]) => [key, String(value)]),
+      )}`,
     ),
 
-  events: (limit = 30) => request<{ events: ActivityEvent[] }>(`/api/events?limit=${limit}`),
+  today: () => request<Today>("/api/today"),
+  setAutopilot: (changes: Partial<AutopilotRules>) => post<Autopilot>("/api/autopilot", changes),
+
+  credit: () => request<Credit>("/api/credit"),
+  setCredit: (changes: Partial<Pick<Credit, "on" | "left" | "keep">>) =>
+    post<Credit>("/api/credit", changes),
+
+  questions: () => request<{ open: OpenQuestion[]; kept: KeptAnswer[] }>("/api/questions"),
+  answerQuestion: (id: number, answer: string, reuse: boolean) =>
+    post<{ released: number; answer: string }>(`/api/questions/${id}`, { answer, reuse }),
+  forgetAnswer: (key: string) => post("/api/questions/forget", { key }),
+  longAnswers: () => request<{ answers: LongAnswer[] }>("/api/answers"),
+  saveLongAnswer: (key: string, answer: string) => post("/api/answers", { key, answer }),
+
+  formAction: (
+    applicationId: number,
+    action: "retry" | "submitted" | "skip" | "finish",
+    notReceived = false,
+  ) =>
+    post(`/api/applications/${applicationId}/form`, {
+      action,
+      ...(notReceived ? { not_received: true } : {}),
+    }),
+  sendReply: (id: number, body: string, notSent = false) =>
+    post(`/api/replies/${id}`, { action: "send", body, ...(notSent ? { not_sent: true } : {}) }),
+  closeReply: (id: number) => post(`/api/replies/${id}`, { action: "done" }),
+
   replies: () => request<{ replies: Reply[] }>("/api/replies"),
-  followups: () => request<{ followups: PendingFollowup[] }>("/api/followups"),
 
   draftJob: (id: number, writer?: string) =>
     post<{ application: Application }>(`/api/jobs/${id}/draft`, { writer }),
