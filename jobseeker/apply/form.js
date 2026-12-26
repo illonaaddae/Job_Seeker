@@ -54,6 +54,12 @@
     return false;
   };
 
+  /* "I agree" says nothing without the statement it stands under. */
+  const VAGUE = new Set(("please i we you yes no ok okay do have has am and or the to a an of all it this that these those above below " +
+    "following read understood understand agree agreed accept accepted confirm confirmed certify consent acknowledge acknowledged " +
+    "declare statement statements terms true checked on").split(" "));
+  const vague = (s) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every((word) => VAGUE.has(word));
+
   let next = 0;
   const tag = (el) => {
     if (!el.dataset.jsRef) el.dataset.jsRef = `f${next}`;
@@ -107,7 +113,8 @@
       let shared = visible[0].parentElement;
       while (shared && !visible.every((x) => shared.contains(x))) shared = shared.parentElement;
       const single = type === "checkbox" && visible.length === 1;
-      const label = single ? (options[0] || questionAbove(shared, [])) : questionAbove(shared, options);
+      let label = single ? options[0] : questionAbove(shared, options);
+      if (single && (!label || vague(label))) label = squash(`${questionAbove(shared, options)} ${label}`);
       visible.forEach((x) => tag(x));
       fields.push({ ref: visible.map((x) => x.dataset.jsRef).join(","),
         kind: single ? "checkbox" : type === "radio" ? "radio" : "checkboxes",

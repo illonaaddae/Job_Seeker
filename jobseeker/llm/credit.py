@@ -26,18 +26,23 @@ MICRO = 1_000_000
 MOST = 1000                 # dollars. A slip of the finger should not allow more
 DEFAULT_KEEP = 1 * MICRO
 
-# Dollars per million tokens (read, written), from
-# https://developers.openai.com/api/docs/pricing, December 2026. Reading is
-# listed with the 25% added for storing a prompt in the cache, the dearest case.
+# Dollars per million tokens (read, written), December 2026, from
+# https://developers.openai.com/api/docs/pricing and
+# https://platform.claude.com/docs/en/about-claude/pricing. Reading is listed at
+# the dearest case: OpenAI adds 25% for storing a prompt in its cache, and Haiku
+# costs more for long prompts. A model that is not here is not called at all,
+# because a limit means nothing when the price is a guess.
 PRICES = {
     "gpt-6.1-terra": (1.25, 5.0),
     "gpt-6-luna": (0.125, 0.5),
     "gpt-6-sol": (2.5, 10.0),
     "gpt-6.1-sol": (2.5, 10.0),
     "gpt-6.2-sol": (2.5, 10.0),
+    "claude-sonnet-5": (2.0, 10.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
+    "claude-haiku-5-5": (0.5, 2.5),
+    "claude-opus-5-6": (4.0, 20.0),
 }
-# For a model that is not listed: high on purpose, so it stops early, not late.
-UNKNOWN_PRICE = (12.5, 50.0)
 # Before anything has been written, what one application is expected to cost.
 GUESS_PER_APPLICATION = 50_000
 
@@ -47,19 +52,18 @@ def _today() -> str:
 
 
 def cost(model: str, read: int, written: int) -> int:
-    into, out = PRICES.get(model, UNKNOWN_PRICE)
+    into, out = PRICES[model]
     return math.ceil(read * into + written * out)
 
 
 def most_it_could_cost(model: str, prompt: str, max_written: int) -> int:
-    # A token is never less than one byte, and close to four in English. Two is
-    # a safe floor for a prompt in English with some code and links in it.
-    return cost(model, len(prompt.encode()) // 2 + 200, max_written)
+    # A token is never less than one byte, so the bytes are the most it can be.
+    return cost(model, len(prompt.encode()) + 200, max_written)
 
 
 def _load(db: "Database") -> dict[str, Any]:
     stored = json.loads(db.get_setting(KEY, "{}") or "{}")
-    return {"on": False, "left": 0, "keep": DEFAULT_KEEP, **stored}
+    return {"on": False, "left": 0, "keep": DEFAULT_KEEP, "entry": 1, **stored}
 
 
 def allowed(db: "Database") -> bool:
@@ -67,24 +71,31 @@ def allowed(db: "Database") -> bool:
     return bool(state["on"]) and state["left"] > state["keep"]
 
 
-def take(db: "Database", amount: int) -> bool:
-    """Set aside the most a call could cost. False when it does not fit."""
+def take(db: "Database", amount: int) -> int:
+    """Set aside the most a call could cost. 0 when it does not fit.
+
+    The number returned says which typed in balance it came from, for `settle`.
+    """
     with db.tx():
         state = _load(db)
         if not state["on"] or state["left"] - amount < state["keep"]:
-            return False
-        _spend(db, state, amount)
-    return True
+            return 0
+        _spend(db, state, amount, amount)
+    return int(state["entry"])
 
 
-def settle(db: "Database", taken: int, used: int) -> None:
+def settle(db: "Database", entry: int, taken: int, used: int) -> None:
     """Swap what was set aside for what the call really cost."""
     with db.tx():
-        _spend(db, _load(db), used - taken)
+        state = _load(db)
+        # A balance typed in meanwhile never had the amount set aside taken off,
+        # so giving it back would add money that is not there.
+        off = used - taken if state["entry"] == entry else used
+        _spend(db, state, off, used - taken)
 
 
-def _spend(db: "Database", state: dict[str, Any], amount: int) -> None:
-    db.set_setting(KEY, json.dumps({**state, "left": state["left"] - amount}))
+def _spend(db: "Database", state: dict[str, Any], off: int, amount: int) -> None:
+    db.set_setting(KEY, json.dumps({**state, "left": state["left"] - off}))
     day = f"ai_spent:{_today()}"
     db.set_setting(day, str(int(db.get_setting(day, "0") or 0) + amount))
 
@@ -103,6 +114,7 @@ def save(db: "Database", changes: dict[str, Any], *, has_key: bool) -> None:
         state = _load(db)
         if "left" in changes:
             state["left"] = _money(changes["left"], "the credit")
+            state["entry"] += 1
         if "keep" in changes:
             state["keep"] = _money(changes["keep"], "the amount to keep")
         if "on" in changes:

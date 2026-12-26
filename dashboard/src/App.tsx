@@ -118,8 +118,10 @@ export default function App() {
       task.label,
       task.stages.map((stage) => () => api.run(stage, task.live ? { live: true } : {})),
     );
-  const finish = (applicationId: number, company: string) =>
-    void run(`Opening the form for ${company}`, [() => api.formAction(applicationId, "finish")]);
+  const finish = (applicationId: number, company: string, notReceived: boolean) =>
+    void run(`Opening the form for ${company}`, [
+      () => api.formAction(applicationId, "finish", notReceived),
+    ]);
 
   useEffect(() => {
     api.runStatus().then(

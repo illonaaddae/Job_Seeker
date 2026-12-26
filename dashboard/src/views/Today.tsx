@@ -131,7 +131,7 @@ export function Today({
   data: TodayData;
   stats: Stats | null;
   onChanged: () => void;
-  onFinish: (applicationId: number, company: string) => void;
+  onFinish: (applicationId: number, company: string, notReceived: boolean) => void;
   running: boolean;
   notify: Notify;
 }) {
@@ -213,6 +213,7 @@ export function Today({
                   id={row.id}
                   company={row.company_name}
                   state={row.form_state}
+                  pressed={Boolean(row.pressed_at)}
                   onChanged={onChanged}
                   onFinish={onFinish}
                   running={running}

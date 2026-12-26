@@ -92,6 +92,8 @@ def has_key() -> bool:
 def is_available(name: str) -> bool:
     if not enabled() or not env.get(_KEY_FOR[name]):
         return False
+    if _ledger is not None and model_for(name) not in credit.PRICES:
+        return False
     since = _unusable.get(name, 0.0)
     if not since:
         return True
@@ -172,27 +174,55 @@ def complete(
     name = active(prefer)
     if not name:
         raise Unavailable("no AI service is available")
+    model = model_for(name)
+    tries = max(1, retries)
+    # Each try is paid for on its own. One that timed out may still be on the
+    # bill, and a second one that works must not wipe that out.
+    for attempt in range(1, tries + 1):
+        try:
+            data = _paid_call(name, model, system, user, max_tokens, timeout)
+            break
+        except Unavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - noted here, handled by the caller
+            if mark_unusable_if_permanent(name, exc) or attempt == tries or not _worth_retrying(exc):
+                raise
+            time.sleep(1.5**attempt)
+    text = _openai_text(data) if name == "openai" else _anthropic_text(data)
+    return Completion(text=text.strip(), tokens=sum(_tokens(data)), label=f"{name}:{model}")
+
+
+def _worth_retrying(exc: Exception) -> bool:
+    if isinstance(exc, http.HttpError):
+        return exc.status in http.RETRY_STATUS
+    return isinstance(exc, OSError)     # includes timeouts and lost connections
+
+
+def _paid_call(
+    name: str, model: str, system: str, user: str, max_tokens: int, timeout: int
+) -> dict[str, Any]:
+    """One request, with the most it could cost set aside until the bill is known."""
     _reserve()
     call = _openai if name == "openai" else _anthropic
-    model = model_for(name)
+    if _ledger is None:
+        return call(system, user, max_tokens, timeout)
     ceiling = max_tokens + (REASONING_HEADROOM if name == "openai" else 0)
-    # Every try may be charged for when the answer is lost on the way back.
-    taken = credit.most_it_could_cost(model, system + user, ceiling) * max(1, retries)
-    if _ledger is not None and not credit.take(_ledger, taken):
+    taken = credit.most_it_could_cost(model, system + user, ceiling)
+    entry = credit.take(_ledger, taken)
+    if not entry:
         raise Unavailable("the AI credit set aside for JobSeeker is used up")
     try:
-        data = call(system, user, max_tokens, timeout, retries)
-    except Exception as exc:  # noqa: BLE001 - noted here, handled by the caller
-        # A refusal costs nothing. After silence nobody knows, so it stays counted.
-        if _ledger is not None and isinstance(exc, http.HttpError):
-            credit.settle(_ledger, taken, 0)
-        mark_unusable_if_permanent(name, exc)
+        data = call(system, user, max_tokens, timeout)
+    except http.HttpError as exc:
+        # Turned away at the door costs nothing. A server that broke half way, or
+        # silence, may have done the work first, so those stay counted.
+        if 400 <= exc.status < 500 and exc.status != 408:
+            credit.settle(_ledger, entry, taken, 0)
         raise
     read, written = _tokens(data)
-    if _ledger is not None and read + written:
-        credit.settle(_ledger, taken, credit.cost(model, read, written))
-    text = _openai_text(data) if name == "openai" else _anthropic_text(data)
-    return Completion(text=text.strip(), tokens=read + written, label=f"{name}:{model}")
+    if read + written:
+        credit.settle(_ledger, entry, taken, credit.cost(model, read, written))
+    return data
 
 
 def _tokens(data: dict[str, Any]) -> tuple[int, int]:
@@ -201,7 +231,7 @@ def _tokens(data: dict[str, Any]) -> tuple[int, int]:
 
 
 def _openai(
-    system: str, user: str, max_tokens: int, timeout: int, retries: int
+    system: str, user: str, max_tokens: int, timeout: int
 ) -> dict[str, Any]:
     return http.post_json(
         OPENAI_URL,
@@ -216,7 +246,7 @@ def _openai(
         },
         headers={"Authorization": f"Bearer {env.require('OPENAI_API_KEY')}"},
         timeout=timeout,
-        retries=retries,
+        retries=1,      # `complete` does it, so every try is counted
     )
 
 
@@ -237,7 +267,7 @@ def _openai_text(data: dict[str, Any]) -> str:
 
 
 def _anthropic(
-    system: str, user: str, max_tokens: int, timeout: int, retries: int
+    system: str, user: str, max_tokens: int, timeout: int
 ) -> dict[str, Any]:
     return http.post_json(
         ANTHROPIC_URL,
@@ -252,7 +282,7 @@ def _anthropic(
             "anthropic-version": ANTHROPIC_VERSION,
         },
         timeout=timeout,
-        retries=retries,
+        retries=1,      # `complete` does it, so every try is counted
     )
 
 

@@ -46,7 +46,7 @@ export function JobPanel({
   onChanged: () => void;
   /** Keeps this job open when writing moves it to another list. */
   onWritten?: () => void;
-  onFinish: (applicationId: number, company: string) => void;
+  onFinish: (applicationId: number, company: string, notReceived: boolean) => void;
   running: boolean;
   pilot: Autopilot | undefined;
   notify: Notify;
@@ -182,6 +182,7 @@ export function JobPanel({
               id={application.id}
               company={job.company_name}
               state={application.form_state}
+              pressed={Boolean(application.pressed_at)}
               running={running}
               notify={notify}
               onFinish={onFinish}

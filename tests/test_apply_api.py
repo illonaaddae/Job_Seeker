@@ -69,6 +69,15 @@ class TestFormActions(ApiTestCase):
         self.post(f"/api/applications/{app_id}/form", action="retry", not_received=True)
         self.assertEqual(self.app(app_id).form_state, FormState.READY)
 
+    def test_once_pressed_sending_again_needs_a_clear_yes_whatever_the_page_said(self):
+        app_id = self.waiting("needs_you")
+        self.pipeline.db.conn.execute("UPDATE applications SET pressed_at='2026-01-01' WHERE id=?", (app_id,))
+        self.assertEqual(self.get("/api/today")["forms"][0]["pressed_at"], "2026-01-01")
+        for action in ("retry", "finish"):
+            self.refused(f"/api/applications/{app_id}/form", 409, action=action)
+        self.post(f"/api/applications/{app_id}/form", action="retry", not_received=True)
+        self.assertEqual(self.app(app_id).form_state, FormState.READY)
+
     def test_an_unclear_one_cannot_slip_back_in_the_queue(self):
         app_id = self.waiting("unclear")
         self.refused(f"/api/applications/{app_id}/form", 409, action="finish")
@@ -128,6 +137,27 @@ class TestFormActions(ApiTestCase):
         self.refused("/api/applications/999/form", 404, action="retry")
 
 
+class TestRunning(ApiTestCase):
+    def test_nothing_is_live_unless_it_says_so(self):
+        steps = {"send": "send", "apply": "apply", "followup": "run_followups", "respond": "respond",
+                 "daily": "run_daily", "digest": "send_digest"}
+        for stage, method in steps.items():
+            for body, practice in (({}, True), ({"live": False}, True), ({"live": True}, False)):
+                with self.subTest(stage, body=body), \
+                        mock.patch.object(type(self.pipeline), method, return_value=[]) as call:
+                    self.api._stage_callables(body)[stage]()
+                    self.assertIs(call.call_args.kwargs["dry_run"], practice)
+
+    def test_writing_during_a_run_says_so_at_once(self):
+        job_id = self.app(self.add()).job_id
+        self.api._lock.acquire()
+        try:
+            for path in ("draft", "answers"):
+                self.assertIn("run is under way", self.refused(f"/api/jobs/{job_id}/{path}", 409))
+        finally:
+            self.api._lock.release()
+
+
 class TestAutopilotApi(ApiTestCase):
     def test_reading_and_changing(self):
         state = self.post("/api/autopilot", apply_online=True, auto_approve_score=80)
@@ -159,6 +189,9 @@ class TestCreditApi(ApiTestCase):
             start = self.get("/api/credit")
             self.assertEqual((start["on"], start["working"], start["service"]), (False, False, "openai"))
             self.refused("/api/credit", on=True)
+            with mock.patch.dict(os.environ, {"OPENAI_MODEL": "new-model"}):
+                self.assertFalse(self.get("/api/credit")["priced"])
+                self.assertIn("price", self.refused("/api/credit", on=True, left=5))
             self.post("/api/credit", left=4.99, keep=1)
             self.assertFalse(self.get("/api/credit")["on"])
             now = self.post("/api/credit", on=True)

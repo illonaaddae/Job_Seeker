@@ -49,6 +49,8 @@ export interface Application {
   notes: string;
   form_state: FormState;
   form_note: string;
+  /** When submit was last pressed, or "". It may have arrived since then. */
+  pressed_at: string;
   /** JSON list of what was typed into the company's form. */
   form_receipt: string;
   /** Path of the picture taken before submitting, or "". */
@@ -139,6 +141,7 @@ export interface TodayRow {
   channel: "email" | "portal" | "referral";
   form_state: FormState;
   form_note: string;
+  pressed_at: string;
   sent_at: string;
   notes: string;
   updated_at: string;
@@ -219,6 +222,8 @@ export interface Credit {
   /** The service with a key, or "". */
   service: string;
   model: string;
+  /** Whether that model's price is known. Without one there is no limit to keep. */
+  priced: boolean;
   working: boolean;
   blocked: boolean;
   calls_today: number;

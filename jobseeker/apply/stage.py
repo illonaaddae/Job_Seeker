@@ -20,11 +20,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..db import EVERY
 from ..llm import answers as answer_bank
 from ..models import Application, ApplicationStatus, Channel, Event, FormState, Job, JobStatus, utcnow
 from ..util import log
 from .browser import ApplyBrowser, BrowserMissing, Outcome, SendRefused, available
-from .matcher import Field, Plan, _usable, depends_on_another, plan_form, question_key, reusable, tidy
+from .matcher import Field, Plan, _usable, belongs_here, plan_form, question_key, reusable, tidy
 from .sites import form_url
 
 if TYPE_CHECKING:
@@ -196,7 +197,7 @@ class ApplyStage:
     def _queue(self, result: "StageResult") -> list[tuple[Application, Job]]:
         ready: list[tuple[Application, Job]] = []
         for application in self.db.list_applications(
-            status=ApplicationStatus.APPROVED, channel=Channel.PORTAL, limit=1000
+            status=ApplicationStatus.APPROVED, channel=Channel.PORTAL, limit=EVERY
         ):
             if application.form_state != FormState.READY:
                 continue
@@ -359,20 +360,19 @@ class ApplyStage:
             )
         if len(fitted) > 5000:
             raise ValueError("that answer is too long")
-        reuse = reuse and not depends_on_another(question["label"])
+        reuse = reuse and not belongs_here(question["label"], question["kind"], question["options"])
         self.db.save_answer(question_id, fitted, reuse)
 
         released = 0
         for app_id in {question["application_id"], *(
-            q["application_id"] for q in self.db.open_questions() if q["key"] == question["key"]
+            q["application_id"] for q in self.db.open_questions(key=question["key"])
         )}:
             released += self._release(app_id)
         return {"released": released, "answer": fitted}
 
     def _release(self, app_id: int) -> int:
         """Put an application back in the queue once nothing is unanswered."""
-        waiting = [q for q in self.db.open_questions() if q["application_id"] == app_id]
-        for q in waiting:
+        for q in self.db.open_questions(app_id=app_id):
             item = Field("", q["label"], q["kind"], True, q["options"])
             if not _usable(item, self.db.saved_answer(app_id, q["key"])):
                 return 0
@@ -392,7 +392,7 @@ class ApplyStage:
             ):
                 continue
             company = q["company_name"]
-            keep = reusable(q["label"], q["kind"], company)
+            keep = reusable(q["label"], q["kind"], company, q["options"])
             group = (q["key"], tuple(q["options"])) if keep else (str(q["id"]), ())
             entry = grouped.setdefault(group, {
                 "id": q["id"], "label": q["label"], "kind": q["kind"], "options": q["options"],

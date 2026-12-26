@@ -5,6 +5,7 @@ never reach a real employer. They are skipped when Playwright is not installed.
 """
 
 import json
+import os
 import tempfile
 import unittest
 from functools import partial
@@ -42,6 +43,8 @@ class BrowserTestCase(unittest.TestCase):
         try:
             cls.window.__enter__()
         except BrowserMissing as exc:
+            if os.environ.get("CI"):
+                raise       # skipping there would look like a pass
             raise unittest.SkipTest(str(exc)) from exc
         cls.addClassCleanup(cls.window.__exit__, None, None, None)
 
@@ -120,6 +123,20 @@ class TestForms(BrowserTestCase):
 
 
 class TestStopping(BrowserTestCase):
+    def test_an_i_agree_box_is_asked_with_the_statement_it_stands_under(self):
+        body = (FORMS / "lever.html").read_text(encoding="utf-8")
+        boxes = (
+            "<div><p>I have never been convicted.</p><label><input type=checkbox name=a1 required> I agree</label></div>"
+            "<div><p>Disputes go to arbitration.</p><label><input type=checkbox name=a2 required> I agree</label></div>"
+            "<div><label><input type=checkbox name=a3 required> I am over 18 years old</label></div></form>"
+        )
+        outcome = self.apply("lever", body=body.replace("</form>", boxes, 1), submit=False)
+        asked = [q.label for q in outcome.questions if q.kind == "checkbox"]
+        self.assertEqual(asked, [
+            "I have never been convicted. I agree", "Disputes go to arbitration. I agree",
+            "I am over 18 years old",
+        ])
+
     def test_an_unanswered_question_stops_it_and_is_reported(self):
         outcome = self.apply("lever")
         self.assertEqual(outcome.status, "questions")

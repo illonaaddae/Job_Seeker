@@ -32,7 +32,7 @@ export function Matches({
   version: number;
   onOpen: (jobId: number) => void;
   onChanged: () => void;
-  onFinish: (applicationId: number, company: string) => void;
+  onFinish: (applicationId: number, company: string, notReceived: boolean) => void;
   running: boolean;
   pilot: Autopilot | undefined;
   notify: Notify;

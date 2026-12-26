@@ -157,6 +157,18 @@ class TestChoosing(StageTestCase):
         _, second, _ = self.run_with(always("submitted"))
         self.assertEqual((len(first.submitted), len(second.submitted)), (2, 0))
 
+    def test_a_smaller_limit_for_one_run(self):
+        for n in range(3):
+            self.add(f"co{n}")
+        _, browser, _ = self.run_with(always("submitted"), limit=1)
+        self.assertEqual(len(browser.submitted), 1)
+
+    def test_only_drafts_above_the_chosen_score_are_approved(self):
+        self.set(auto_approve_score=85)
+        low, high = self.add("low", score=84, status="draft"), self.add("high", score=85, status="draft")
+        self.pipeline.auto_approve()
+        self.assertEqual((self.app(low).status, self.app(high).status), ("draft", "approved"))
+
     def test_waiting_ones_do_not_use_up_the_limit(self):
         self.set(daily_limit=2)
         for n in range(5):
@@ -201,6 +213,39 @@ class TestNeverTwice(StageTestCase):
         [t.start() for t in threads]
         [t.join() for t in threads]
         self.assertEqual((len(wins), len(set(wins))), (3, 3))
+
+    def test_two_programs_cannot_both_apply_to_one_company(self):
+        first = self.add("acme")
+        job = self._seed_job(company_name="acme", external_id="second", url=f"https://jobs.lever.co/acme/{UUID}")
+        second = self.pipeline.db.upsert_application(Application(
+            job_id=int(job.id), company_id=job.company_id, channel="portal", status="approved"))
+        claim = self.pipeline.db.claim_application
+        self.assertEqual([claim(i, "2000-01-01", 9, 30) for i in (first, second)], [True, False])
+
+    def test_one_already_sent_is_not_opened_to_finish(self):
+        for status in ("sent", "withdrawn"):
+            app_id = self.add(f"co{status}", status=status)
+            browser = FakeBrowser(always("submitted"))
+            ApplyStage(self.pipeline, lambda b=browser: b).finish(app_id)
+            self.assertEqual((browser.opened, self.app(app_id).status), ([], status))
+
+    def test_a_confirmation_counts_even_if_the_row_changed_after_the_press(self):
+        app_id = self.add()
+
+        class Late(FakeBrowser):
+            def apply(inner, url, plan, *, before_submit, **kwargs):
+                before_submit()
+                self.pipeline.db.set_application_status(app_id, "approved", form_state="unclear")
+                return Outcome("submitted")
+
+        ApplyStage(self.pipeline, lambda: Late(None)).run(dry_run=False)
+        self.assertEqual((self.app(app_id).status, self.app(app_id).form_state), ("sent", "submitted"))
+
+    def test_one_marked_sent_by_hand_cannot_be_approved_again(self):
+        app_id = self.add(status="failed")
+        self.pipeline.db.conn.execute("UPDATE applications SET sent_at='2026-01-01' WHERE id=?", (app_id,))
+        self.assertTrue(self.pipeline.approve([app_id]).messages)
+        self.assertEqual(self.app(app_id).status, "failed")
 
     def test_a_failing_form_is_given_up_on(self):
         app_id = self.add()
@@ -293,6 +338,22 @@ class TestQuestions(StageTestCase):
         self.assertEqual(receipt[0]["answer"], "No")
         self.assertEqual(len(self.pipeline.db.kept_answers()), 1)
 
+    def test_an_answer_that_leans_on_this_form_stays_here_whatever_is_ticked(self):
+        for n, item in enumerate((
+            Field("1", "If yes, please explain", "text", True),
+            Field("1", "I have no convictions. I agree", "checkbox", True, ["I agree"]),
+        )):
+            with self.subTest(item.label):
+                self.add(f"a{n}")
+                self.add(f"b{n}")
+                _, _, stage = self.run_with(
+                    lambda plan, item=item: Outcome("questions", "", [], plan([item]).questions))
+                waiting = [q for q in stage.questions() if q["label"] == item.label]
+                self.assertTrue(waiting)
+                self.assertEqual({(q["reusable"], len(q["for"])) for q in waiting}, {(False, 1)})
+                self.assertEqual(stage.answer(waiting[0]["id"], "I agree", True)["released"], 1)
+        self.assertEqual(self.pipeline.db.kept_answers(), [])
+
     def test_an_answer_for_one_application_stays_there(self):
         self.add("a")
         self.add("b")
@@ -346,6 +407,16 @@ class TestAfterwards(StageTestCase):
         ):
             self.assertIsNone(InboxReader.match_application(self.pipeline.db, other))
 
+    def test_a_reply_never_lands_on_the_wrong_application(self):
+        waiting = self.add("Globex")
+        self.add("Acme")
+        self.run_with(lambda plan: Outcome("submitted"), limit=2)
+        self.pipeline.db.conn.execute(
+            "UPDATE applications SET sent_at='', status='approved', form_state='' WHERE id=?", (waiting,))
+        find = InboxReader.match_application
+        self.assertIsNone(find(self.pipeline.db, self.message("Next steps", sender="Globex Hiring")))
+        self.assertIsNone(find(self.pipeline.db, self.message("Next steps", sender="Acmeville Hiring")))
+
     def test_a_reply_settles_an_unclear_one(self):
         app_id = self.add("Acme")
         self.run_with(always("unclear"))
@@ -373,15 +444,18 @@ class TestDaily(StageTestCase):
         self.assertIn("no network", stages[0].messages[0])
         apply.assert_called_once_with(dry_run=False)
 
-    def test_paused_means_practice(self):
-        self.set(paused=True)
-        with (
-            mock.patch.object(type(self.pipeline), "discover", side_effect=RuntimeError("x")),
-            mock.patch.object(type(self.pipeline), "apply") as apply,
-        ):
-            apply.return_value = mock.Mock(messages=[], counts={})
-            self.pipeline.run_daily(dry_run=False)
-        apply.assert_called_once_with(dry_run=True)
+    def test_only_a_live_day_that_is_not_paused_sends(self):
+        steps = ("apply", "send", "run_followups", "respond")
+        for paused, dry_run, practice in ((False, False, False), (True, False, True), (False, True, True)):
+            with self.subTest(paused=paused, dry_run=dry_run):
+                self.set(paused=paused)
+                with mock.patch.multiple(
+                    type(self.pipeline), discover=mock.Mock(side_effect=RuntimeError("x")),
+                    **{s: mock.Mock(return_value=mock.Mock(messages=[], counts={})) for s in steps},
+                ):
+                    self.pipeline.run_daily(dry_run=dry_run)
+                    for step in steps:
+                        getattr(type(self.pipeline), step).assert_called_once_with(dry_run=practice)
 
     def test_what_the_day_did_is_kept_for_the_first_screen(self):
         found = mock.Mock(messages=[], counts={"new": 7})
@@ -473,6 +547,94 @@ class TestEmails(StageTestCase):
         self.pipeline.run_followups(dry_run=False)
         self.assertEqual(self.mail.call_count, 1)
 
+    def test_pause_covers_first_emails(self):
+        self.email("one")
+        self.email("two")
+        self.set(paused=True)
+        self.pipeline.send(dry_run=False)
+        self.mail.assert_not_called()
+        self.set(paused=False)
+
+        def pause(**_):
+            self.set(paused=True)
+            return SendResult(ok=True, recipient="x", message_id="<1>", sent_at="2026-01-02")
+
+        self.mail.side_effect = pause
+        self.pipeline.send(dry_run=False)
+        self.assertEqual(self.mail.call_count, 1)
+
+    def chase(self, name="acme", steps=(1,)):
+        app_id = self.email(name)
+        self.pipeline.db.set_application_status(app_id, "sent", sent_at="2026-01-01", message_id="<1>")
+        for step in steps:
+            self.pipeline.db.schedule_followup(app_id, step, f"2026-01-0{step + 1}")
+        return app_id
+
+    def test_pausing_stops_the_rest_of_the_follow_ups(self):
+        self.chase("one")
+        self.chase("two")
+
+        def pause(**_):
+            self.set(paused=True)
+            return SendResult(ok=True, recipient="x", message_id="<1>", sent_at="2026-01-02")
+
+        self.mail.side_effect = pause
+        self.pipeline.run_followups(dry_run=False)
+        self.assertEqual(self.mail.call_count, 1)
+
+    def test_a_follow_up_goes_once(self):
+        self.chase()
+
+        def other_run(**_):
+            self.pipeline.run_followups(dry_run=False)
+            return SendResult(ok=True, recipient="x", message_id="<1>", sent_at="2026-01-02")
+
+        self.mail.side_effect = other_run
+        self.pipeline.run_followups(dry_run=False)
+        self.assertEqual(self.mail.call_count, 1)
+
+    def test_a_follow_up_that_failed_is_tried_again_and_an_unclear_one_is_not(self):
+        for unclear, calls in ((True, 1), (False, 2)):
+            with self.subTest(unclear=unclear):
+                self.mail.reset_mock()
+                self.chase(f"co{unclear}")
+                self.mail.return_value = SendResult(ok=False, recipient="x", error="no", unclear=unclear)
+                self.pipeline.run_followups(dry_run=False)
+                self.pipeline.run_followups(dry_run=False)
+                self.assertEqual(self.mail.call_count, calls)
+                self.pipeline.db.conn.execute("UPDATE followups SET status='cancelled'")
+
+    def test_two_late_follow_ups_do_not_go_out_together(self):
+        self.chase(steps=(1, 2))
+        for _ in range(2):
+            self.pipeline.run_followups(dry_run=False)
+        self.assertEqual(self.mail.call_count, 1)
+        self.pipeline.db.conn.execute("UPDATE followups SET sent_at='2026-01-02' WHERE sequence_no=1")
+        self.pipeline.run_followups(dry_run=False)
+        self.assertEqual(self.mail.call_count, 2)
+
+    def test_nobody_on_the_do_not_write_list_is_chased(self):
+        self.chase()
+        self.pipeline.db.add_suppression("jobs@acme.com", "asked")
+        self.pipeline.run_followups(dry_run=False)
+        self.mail.assert_not_called()
+
+    def test_answers_wait_while_paused_and_an_unclear_one_is_not_repeated(self):
+        reply_id, now = self.reply()
+        good = ReplyDraft("Re: Hello", "Yes", "template", False)
+        with mock.patch("jobseeker.pipeline.draft_reply", return_value=good), \
+                mock.patch("jobseeker.pipeline.auto_send_allowed", return_value=(True, "")):
+            self.set(paused=True)
+            self.mail.return_value = SendResult(ok=True, recipient="x", dry_run=True)
+            self.pipeline.respond(dry_run=False)
+            self.assertTrue(all(c.kwargs["dry_run"] for c in self.mail.call_args_list))
+            self.set(paused=False)
+            for unclear, after in ((False, "draft"), (True, "unclear")):
+                self.pipeline.db.conn.execute("UPDATE replies SET draft_status='none'")
+                self.mail.return_value = SendResult(ok=False, recipient="x", error="no", unclear=unclear)
+                self.pipeline.respond(dry_run=False)
+                self.assertEqual(now().draft_status, after)
+
     def test_an_answer_sent_from_the_dashboard_is_not_sent_again_by_a_run(self):
         reply_id, now = self.reply()
 
@@ -517,7 +679,7 @@ class TestEmails(StageTestCase):
 
 
 class TestMailServer(unittest.TestCase):
-    def outcome(self, during=None, on_close=None, subject="Re: Hello"):
+    def outcome(self, during=None, on_close=None, subject="Re: Hello", port=465):
         class Server:
             def __init__(self, *a, **k): self.sent = []
             def __enter__(self): return self
@@ -525,12 +687,13 @@ class TestMailServer(unittest.TestCase):
                 if on_close and not a[0]:
                     raise on_close
             def login(self, *a): pass
+            def starttls(self, **k): pass
             def send_message(self, message):
                 if during:
                     raise during
         with mock.patch.dict(os.environ, {"SEND_ENABLED": "true"}), \
-                mock.patch("jobseeker.outreach.mailer.smtplib.SMTP_SSL", Server):
-            return Mailer(sender_email="me@example.com", password="x", port=465).send(
+                mock.patch(f"jobseeker.outreach.mailer.smtplib.{'SMTP_SSL' if port == 465 else 'SMTP'}", Server):
+            return Mailer(sender_email="me@example.com", password="x", port=port).send(
                 to="you@example.com", subject=subject, body="Hi", dry_run=False)
 
     def test_what_each_ending_means(self):
@@ -544,9 +707,10 @@ class TestMailServer(unittest.TestCase):
             ({"subject": "Re: a long\r\n subject\nBcc: x@y.z"}, True, False),
         )
         for kwargs, ok, unclear in cases:
-            with self.subTest(kwargs):
-                got = self.outcome(**kwargs)
-                self.assertEqual((got.ok, got.unclear), (ok, unclear), got.error)
+            for port in (465, 587):
+                with self.subTest(kwargs, port=port):
+                    got = self.outcome(**kwargs, port=port)
+                    self.assertEqual((got.ok, got.unclear), (ok, unclear), got.error)
 
 
 if __name__ == "__main__":

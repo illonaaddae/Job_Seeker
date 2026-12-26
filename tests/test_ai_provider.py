@@ -190,8 +190,66 @@ class TestCredit(ProviderTestCase):
         self.assertLess(self.post.call_count, 50)
         self.assertGreaterEqual(credit.report(self.db)["left"], 1.0)
 
+    def test_two_calls_that_look_at_the_same_moment_cannot_both_spend(self):
+        self.fill(left=1.5)
+        both_looked, taken = threading.Barrier(2), []
+        load = credit._load
+
+        def slow_load(db):
+            state = load(db)
+            try:
+                both_looked.wait(timeout=0.3)
+            except threading.BrokenBarrierError:
+                pass    # as it should be: the second one was made to wait
+            return state
+
+        with mock.patch.object(credit, "_load", slow_load):
+            threads = [
+                threading.Thread(target=lambda: taken.append(bool(credit.take(self.db, 400_000))))
+                for _ in range(2)
+            ]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+        self.assertEqual(sorted(taken), [False, True])
+
+    def test_a_try_that_was_lost_stays_counted_when_the_next_one_works(self):
+        for second in (openai_reply("ok"), HttpError(400, "u", "x")):
+            with self.subTest(second), mock.patch.object(provider.time, "sleep"):
+                self.post.reset_mock()
+                self.fill()
+                self.post.side_effect = [TimeoutError(), second]
+                try:
+                    provider.complete("s", "u")
+                except HttpError:
+                    pass
+                lost = credit.most_it_could_cost("gpt-6.1-terra", "su", 4000) / 1e6
+                self.assertEqual(self.post.call_count, 2)
+                self.assertEqual({c.kwargs["retries"] for c in self.post.call_args_list}, {1})
+                self.assertLessEqual(credit.report(self.db)["left"], 5 - lost + 1e-9)
+
+    def test_a_reply_without_a_bill_stays_counted(self):
+        self.fill()
+        self.post.return_value = {k: v for k, v in openai_reply("ok").items() if k != "usage"}
+        provider.complete("s", "u")
+        self.assertLess(credit.report(self.db)["left"], 4.99)
+
+    def test_a_balance_typed_in_during_a_call_is_not_added_to(self):
+        self.fill()
+
+        def top_up(*_, **__):
+            credit.save(self.db, {"left": 2.0}, has_key=True)
+            return openai_reply("ok")
+
+        self.post.side_effect = top_up
+        provider.complete("s", "u")
+        self.assertAlmostEqual(credit.report(self.db)["left"], 2 - 0.000225)
+
     def test_a_refusal_is_free_and_silence_is_not(self):
-        for error, free in ((HttpError(500, "u", "x"), True), (TimeoutError(), False)):
+        mock.patch.object(provider.time, "sleep").start()
+        for error, free in (
+            (HttpError(400, "u", "x"), True), (HttpError(429, "u", "x"), True),
+            (HttpError(500, "u", "x"), False), (TimeoutError(), False),
+        ):
             with self.subTest(error):
                 self.fill()
                 self.post.side_effect = error
@@ -217,8 +275,16 @@ class TestCredit(ProviderTestCase):
             credit.save(self.db, {"left": 5, "on": True}, has_key=False)
         self.assertEqual(credit.report(self.db)["left"], 0)
 
-    def test_an_unlisted_model_is_counted_high(self):
-        self.assertGreater(credit.cost("new-model", 1000, 1000), credit.cost("gpt-6.2-sol", 1000, 1000))
+    def test_a_model_without_a_known_price_is_never_called(self):
+        self.fill()
+        os.environ["OPENAI_MODEL"] = "new-model"
+        with self.assertRaises(provider.Unavailable):
+            provider.complete("s", "u")
+        self.post.assert_not_called()
+
+    def test_the_models_we_ship_with_have_a_price(self):
+        for model in (provider.OPENAI_DEFAULT_MODEL, provider.ANTHROPIC_DEFAULT_MODEL):
+            self.assertIn(model, credit.PRICES)
 
 
 if __name__ == "__main__":

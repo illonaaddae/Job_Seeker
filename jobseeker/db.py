@@ -29,6 +29,8 @@ from .models import (
     utcnow,
 )
 
+EVERY = -1     # as a limit: SQLite reads a negative one as no limit
+
 SCHEMA_VERSION = 1
 
 SCHEMA = """
@@ -70,6 +72,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_external ON jobs(source, external_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(score DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_rank ON jobs(score DESC, discovered_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_rank ON jobs(status, score DESC, discovered_at DESC, id);
 
 CREATE TABLE IF NOT EXISTS contacts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -400,6 +404,10 @@ class Database:
             ),
         )
         return int(cur.lastrowid or 0), True
+
+    def job_ids(self, status: str | None = None) -> list[int]:
+        where, params = self._job_filter(status, None, None, None)
+        return [int(r["id"]) for r in self.query(f"SELECT id FROM jobs {where} ORDER BY id", params)]
 
     def get_job(self, job_id: int) -> Job | None:
         row = self.one("SELECT * FROM jobs WHERE id = ?", (job_id,))
@@ -775,12 +783,21 @@ class Database:
         row = self.one("SELECT * FROM form_questions WHERE id = ?", (question_id,))
         return {**dict(row), "options": json.loads(row["options"])} if row else None
 
-    def open_questions(self) -> list[dict[str, Any]]:
+    def open_questions(self, *, key: str = "", app_id: int = 0) -> list[dict[str, Any]]:
+        """What still needs an answer: a screenful, or all for one key or application."""
+        extra, params, most = "", [], 300
+        if key:
+            extra, most = extra + "AND q.key = ? ", -1
+            params.append(key)
+        if app_id:
+            extra, most = extra + "AND q.application_id = ? ", -1
+            params.append(app_id)
         rows = self.query(
             "SELECT q.*, j.title, j.company_name, j.id AS job_id FROM form_questions q "
             "JOIN applications a ON a.id = q.application_id JOIN jobs j ON j.id = a.job_id "
-            "WHERE q.answer = '' AND a.status = 'approved' AND a.form_state = 'questions' "
-            "ORDER BY j.score DESC, q.id LIMIT 300"
+            f"WHERE q.answer = '' AND a.status = 'approved' AND a.form_state = 'questions' {extra}"
+            "ORDER BY j.score DESC, q.id LIMIT ?",
+            (*params, most),
         )
         return [{**dict(r), "options": json.loads(r["options"])} for r in rows]
 
@@ -820,6 +837,11 @@ class Database:
             "SELECT f.*, a.status AS app_status FROM followups f "
             "JOIN applications a ON a.id = f.application_id "
             "WHERE f.status = 'pending' AND f.due_at <= ? AND a.status = 'sent' "
+            # After a week with the computer off both can be due. The last note
+            # still waits its turn, a few days behind the first.
+            "AND NOT EXISTS (SELECT 1 FROM followups e WHERE e.application_id = f.application_id "
+            "  AND e.sequence_no < f.sequence_no AND (e.status IN ('pending', 'sending') "
+            "  OR (e.sent_at <> '' AND julianday('now') - julianday(e.sent_at) < 3))) "
             "ORDER BY f.due_at ASC LIMIT ?",
             (now_iso, limit),
         )

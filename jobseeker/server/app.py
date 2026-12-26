@@ -22,6 +22,8 @@ import mimetypes
 import re
 import secrets
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -335,6 +337,7 @@ class Api:
             **credit.report(self.db),
             "service": service,
             "model": provider.model_for(service) if service else "",
+            "priced": not service or provider.model_for(service) in credit.PRICES,
             "working": bool(provider.active()),
             "blocked": not env.get_bool("AI_ENABLED", True),
             "calls_today": provider.usage()["used"],
@@ -342,6 +345,9 @@ class Api:
         }
 
     def set_credit(self, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        service = provider.preferred()
+        if body.get("on") is True and service and provider.model_for(service) not in credit.PRICES:
+            raise ApiError(f"the price of {provider.model_for(service)} is not known, so it cannot be kept to a limit")
         try:
             credit.save(self.db, body, has_key=provider.has_key())
         except ValueError as exc:
@@ -404,10 +410,15 @@ class Api:
         if application.form_state == FormState.SUBMITTING:
             raise ApiError("this is being sent right now. Look again in a minute", HTTPStatus.CONFLICT)
         moved = False
+        # Once submit was pressed it may have arrived, whatever the page said
+        # afterwards, so sending again needs a clear yes.
+        if (
+            action in {"retry", "finish"}
+            and (application.pressed_at or application.form_state == FormState.UNCLEAR)
+            and body.get("not_received") is not True
+        ):
+            raise ApiError("confirm that the company did not receive it first", HTTPStatus.CONFLICT)
         if action == "retry":
-            # An unclear one may have arrived, so trying again needs a clear yes.
-            if application.form_state == FormState.UNCLEAR and body.get("not_received") is not True:
-                raise ApiError("confirm that the company did not receive it first", HTTPStatus.CONFLICT)
             moved = self.db.move_application(
                 int(app_id), seen, ApplicationStatus.APPROVED,
                 form_state=FormState.READY, form_note="", form_tries=0, pressed_at="",
@@ -444,7 +455,7 @@ class Api:
                 dict(r)
                 for r in self.db.query(
                     "SELECT a.id, a.job_id, a.status, a.channel, a.form_state, a.form_note, a.sent_at, "
-                    "a.notes, a.updated_at, j.title, j.company_name, j.location, j.score "
+                    "a.notes, a.updated_at, a.pressed_at, j.title, j.company_name, j.location, j.score "
                     f"FROM applications a JOIN jobs j ON j.id = a.job_id WHERE {where} LIMIT {limit}",
                     params,
                 )
@@ -731,11 +742,21 @@ class Api:
 
     # ------------------------------------------------------------ write side
 
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Work that must not overlap a run. Says so at once instead of hanging."""
+        if not self._lock.acquire(blocking=False):
+            raise ApiError("a run is under way. Try again when it finishes", HTTPStatus.CONFLICT)
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def draft_job(self, job_id: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
         job = self.db.get_job(int(job_id))
         if not job:
             raise ApiError("job not found", HTTPStatus.NOT_FOUND)
-        with self._lock:
+        with self._alone():
             application = self.pipeline.draft_one(job, writer_name=body.get("writer"))
         return {"application": application.to_dict()}
 
@@ -750,7 +771,7 @@ class Api:
 
         from ..llm.answers import build as build_answers
 
-        with self._lock:
+        with self._alone():
             answers = build_answers(self.pipeline.persona, job)
         self.db.conn.execute(
             "UPDATE applications SET form_answers = ? WHERE id = ?",

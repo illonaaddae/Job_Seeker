@@ -23,7 +23,7 @@ from . import sources as source_pkg
 from .apply.sites import form_url
 from .apply.stage import ApplyStage, midnight, stuck_before
 from .config import Settings
-from .db import Database
+from .db import EVERY, Database
 from .documents import build_cover_letter, build_cv
 from .enrich import find_contacts
 from .llm import get_writer, provider
@@ -180,16 +180,20 @@ class Pipeline:
         """Score everything that has not been scored, or everything if asked."""
         result = StageResult("score")
         statuses = None if rescore else JobStatus.NEW
-        jobs = self.db.list_jobs(status=statuses, limit=5000, order="id ASC")
+        # One at a time, so any number of long postings fits in memory.
+        ids = self.db.job_ids(statuses)
         shortlisted = blocked = 0
-        for job in jobs:
+        for job_id in ids:
+            job = self.db.get_job(job_id)
+            if not job:
+                continue
             score = self.score_one(job)
             if score == 0:
                 blocked += 1
             elif score >= self.settings.min_score_to_draft:
                 shortlisted += 1
         result.counts = {
-            "scored": len(jobs),
+            "scored": len(ids),
             "shortlisted": shortlisted,
             "blocked": blocked,
         }
@@ -332,7 +336,7 @@ class Pipeline:
                     f"application {app_id} is '{application.status}', only drafts can be approved"
                 )
                 continue
-            if application.pressed_at:
+            if application.pressed_at or application.sent_at:
                 result.messages.append(
                     f"application {app_id} may already have reached the company"
                 )
@@ -362,7 +366,7 @@ class Pipeline:
 
         approved = 0
         skipped = 0
-        for application in self.db.list_applications(status=ApplicationStatus.DRAFT, limit=200):
+        for application in self.db.list_applications(status=ApplicationStatus.DRAFT, limit=EVERY):
             job = self.db.get_job(application.job_id)
             if not job or job.score < threshold:
                 skipped += 1
@@ -459,7 +463,7 @@ class Pipeline:
         # and because a blocked item keeps its status, a dozen of them filled
         # every slot, every day, and nothing was ever sent.
         approved = self.db.list_applications(
-            status=ApplicationStatus.APPROVED, channel=Channel.EMAIL, limit=1000
+            status=ApplicationStatus.APPROVED, channel=Channel.EMAIL, limit=EVERY
         )
         queue: list[tuple[Application, Job]] = []
         for application in approved:
@@ -604,9 +608,12 @@ class Pipeline:
             if live and self.autopilot.paused:
                 result.messages.append("autopilot is paused, so the rest are waiting")
                 break
+            application: Application = entry["application"]
+            if self.db.is_suppressed(application.recipient_email):
+                self.followups.cancel_for(int(application.id or 0), "they asked not to be written to")
+                continue
             if live and not self.db.claim_followup(entry["followup_id"]):
                 continue
-            application: Application = entry["application"]
             job: Job = entry["job"]
             message = self.followups.compose(job, application, entry["sequence_no"])
 

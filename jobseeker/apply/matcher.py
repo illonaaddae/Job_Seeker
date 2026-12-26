@@ -111,19 +111,40 @@ def depends_on_another(label: str) -> bool:
     return bool(_FOLLOW_UP.search(_norm(label)))
 
 
-def reusable(label: str, kind: str, company: str = "") -> bool:
+# A box that only says "I agree" could be agreeing to anything. Same list as in
+# form.js, which puts the statement above it in the label when it can find one.
+_VAGUE_WORDS = frozenset(
+    "please i we you yes no ok okay do have has am and or the to a an of all it this that these those above below "
+    "following read understood understand agree agreed accept accepted confirm confirmed certify consent acknowledge acknowledged "
+    "declare statement statements terms true checked on".split()
+)
+
+
+def is_vague(text: str) -> bool:
+    return set(_norm(text).split()) <= _VAGUE_WORDS
+
+
+def belongs_here(label: str, kind: str, options: list[str]) -> bool:
+    """Whether an answer means nothing outside the form it was given for."""
+    if kind in {"checkbox", "checkboxes"} and len(options) <= 1 and is_vague(" ".join(options) or label):
+        return True
+    return depends_on_another(label) or is_vague(label)
+
+
+def reusable(label: str, kind: str, company: str = "", options: list[str] | None = None) -> bool:
     """Whether an answer would normally hold for other companies too."""
     key = question_key(label, company)
-    if kind == "textarea" or depends_on_another(label):
+    if kind == "textarea" or belongs_here(label, kind, options or []):
         return False
     return not _ONE_OFF.search(key) or bool(_PAST_EMPLOYER.search(key))
 
 
 # ------------------------------------------------------------------- choices
 
+# "No, I don't identify as a veteran" is an answer, not a refusal to give one.
 _DECLINE = re.compile(
-    r"(prefer|wish|want|choose|rather|decline|don t)\b.*\b(not|to say|disclose|answer|specify|identify)"
-    r"|^decline|not to say",
+    r"\b(don t|do not) (wish|want|care) to\b|\b(prefer|choose|rather|wish|like)( to)? not\b"
+    r"|\bnot to (say|answer|disclose|specify|identify|share)\b|\bdecline\b"
 )
 _DEMOGRAPHIC = re.compile(
     r"\b(gender|sex|sexual|ethnic\w*|race|racial|hispanic|latin[oxa]|veteran|disabilit\w+|disabled|"
@@ -291,7 +312,7 @@ def plan_form(
 ) -> Plan:
     """Decide every field. `saved` looks an answer up by its question key."""
     plan = Plan()
-    keys = [question_key(f.label) for f in fields if depends_on_another(f.label)]
+    keys = [question_key(f.label) for f in fields if belongs_here(f.label, f.kind, f.options)]
     for item in fields:
         if item.kind == "file":
             _plan_file(item, application, plan)

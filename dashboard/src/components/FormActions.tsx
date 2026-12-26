@@ -8,6 +8,7 @@ export function FormActions({
   id,
   company,
   state,
+  pressed,
   onChanged,
   onFinish,
   running,
@@ -16,8 +17,10 @@ export function FormActions({
   id: number;
   company: string;
   state: FormState;
+  /** Submit was pressed before, so it may have arrived whatever the page said. */
+  pressed: boolean;
   onChanged: () => void;
-  onFinish: (applicationId: number, company: string) => void;
+  onFinish: (applicationId: number, company: string, notReceived: boolean) => void;
   running: boolean;
   notify: Notify;
 }) {
@@ -38,6 +41,12 @@ export function FormActions({
 
   const sent = () => void act("submitted", `${company} marked as applied`);
   return (
+    <>
+    {pressed && state !== "unclear" ? (
+      <p id={`sent-${id}`} className="mt-2 text-sm text-soft">
+        Submit was pressed once already. Check your email for a confirmation before you send it again.
+      </p>
+    ) : null}
     <div className="acts mt-3">
       {state === "unclear" ? (
         <>
@@ -61,9 +70,10 @@ export function FormActions({
             type="button"
             className="btn btn-main"
             disabled={busy || running}
-            onClick={() => onFinish(id, company)}
+            aria-describedby={pressed ? `sent-${id}` : undefined}
+            onClick={() => onFinish(id, company, pressed)}
           >
-            Finish in browser
+            {pressed ? "They never got it, finish in browser" : "Finish in browser"}
           </button>
           <button type="button" className="btn" disabled={busy} onClick={sent}>
             I already sent it
@@ -79,5 +89,6 @@ export function FormActions({
         Skip it
       </button>
     </div>
+    </>
   );
 }

@@ -5,7 +5,17 @@ import { Facts, Loading, LoadFailed, PageHead, Stale, type Notify } from "../com
 import { plural } from "../lib/format";
 import type { Credit as Data } from "../types";
 
-const BILLING = "https://platform.openai.com/settings/organization/billing/overview";
+const ACCOUNTS = {
+  openai: {
+    name: "OpenAI",
+    billing: "https://platform.openai.com/settings/organization/billing/overview",
+  },
+  claude: { name: "Claude", billing: "https://platform.claude.com/settings/billing" },
+};
+
+function account(data: Data) {
+  return ACCOUNTS[data.service === "claude" ? "claude" : "openai"];
+}
 
 /** Cents matter here, and so do parts of one while little has been spent. */
 function dollars(amount: number): string {
@@ -22,6 +32,11 @@ function status(data: Data): [string, string] {
     return [
       "AI writing has stopped",
       `Your credit is down to the ${dollars(data.keep)} you keep. Letters use free templates until you top up.`,
+    ];
+  if (!data.priced)
+    return [
+      "AI writing is not working",
+      `The price of ${data.model} is not known, so it is not used. Choose another model in the .env file.`,
     ];
   if (!data.working)
     return [
@@ -84,15 +99,15 @@ function CreditForm({ data, onSave }: { data: Data; onSave: (left: number, keep:
         </div>
       </div>
       <p id="left-note" className="mt-2 text-sm text-soft">
-        Copy the figure from OpenAI’s billing page after each top up. Saving it does not turn AI
-        writing on.
+        Copy the figure from the {account(data).name} billing page after each top up. Saving it does
+        not turn AI writing on.
       </p>
       <div className="acts mt-4">
         <button type="submit" className="btn btn-main" disabled={busy || !left || !keep}>
           Save
         </button>
-        <a className="btn" href={BILLING} target="_blank" rel="noreferrer">
-          Top up at OpenAI
+        <a className="btn" href={account(data).billing} target="_blank" rel="noreferrer">
+          Top up at {account(data).name}
           <Icon name="link" size={18} />
           <span className="sr-only">(opens in a new tab)</span>
         </a>
@@ -158,6 +173,8 @@ export function Credit({
   // What stands between the person and the button, in the order to fix it.
   const missing = !data.service
     ? "There is no OpenAI key yet."
+    : !data.priced
+      ? `The price of ${data.model} is not known, so it cannot be kept to a limit. Choose another model in the .env file.`
     : data.left <= data.keep
       ? "Enter your credit below first. It has to be more than the amount you keep."
       : "";
@@ -225,8 +242,8 @@ export function Credit({
               ]}
             />
             <p className="mt-3 text-sm text-soft">
-              This is JobSeeker’s own count, rounded up. It cannot see your OpenAI balance or what
-              your other apps spend, so save the real figure now and then.
+              This is JobSeeker’s own count, rounded up. It cannot see your {account(data).name}{" "}
+              balance or what your other apps spend, so save the real figure now and then.
             </p>
           </section>
         </div>

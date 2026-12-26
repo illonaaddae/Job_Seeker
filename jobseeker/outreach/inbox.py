@@ -213,7 +213,7 @@ class InboxReader:
 
         since = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
         messages: list[IncomingMessage] = []
-        client = imaplib.IMAP4_SSL(self.host, self.port)
+        client = imaplib.IMAP4_SSL(self.host, self.port, timeout=45)
         try:
             client.login(self.user, self.password)
             client.select(self.mailbox, readonly=True)

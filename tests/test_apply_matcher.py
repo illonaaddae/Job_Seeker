@@ -112,6 +112,15 @@ class TestNeverGuess(MatcherTestCase):
                 item = Field("1", "", "checkbox", True, [text])
                 self.assertFalse(self.plan(item, accept_privacy=True).ready)
 
+    def test_a_fact_is_not_mistaken_for_declining(self):
+        options = ["I identify as a veteran", "No, I don't identify as a veteran", "I don't wish to answer"]
+        self.assertEqual(self.value(Field("1", "Veteran status", "select", True, options)), options[2])
+        self.assertFalse(self.plan(Field("1", "Veteran status", "select", True, options[:2])).ready)
+        for decline in ("Decline to self identify", "Prefer not to say", "I'd rather not say", "I do not want to answer"):
+            with self.subTest(decline):
+                self.assertEqual(
+                    self.value(Field("1", "Gender", "select", True, ["Female", "Male", decline])), decline)
+
     def test_a_question_asking_two_things_is_asked(self):
         bank = [
             {"key": "a", "question": "", "asked_as": ["why do you want to join"], "answer": "A"},
@@ -150,6 +159,22 @@ class TestReuse(MatcherTestCase):
                 self.assertFalse(reusable(follow_up, "text"))
         for whole in ("When could you start?", "Describe your notice period", "Other languages you speak?"[6:]):
             self.assertTrue(reusable(whole, "text"), whole)
+
+    def test_a_bare_i_agree_is_never_carried_to_another_form(self):
+        for label, caption in (
+            ("I agree", "I agree"), ("I have no convictions. I agree", "I agree"), ("", "Yes"),
+            ("I accept the above statement *", "I accept the above statement *"),
+        ):
+            with self.subTest(label):
+                self.assertFalse(reusable(label, "checkbox", options=[caption]))
+        whole = "I am at least 18 years old"
+        self.assertTrue(reusable(whole, "checkbox", options=[whole]))
+        self.assertFalse(reusable("", "radio", options=["Yes", "No"]))
+
+    def test_two_bare_i_agree_boxes_go_to_a_person(self):
+        twice = [Field(str(n), "I agree", "checkbox", True, ["I agree"]) for n in (1, 2)]
+        plan = plan_form(twice, self.persona, self.job, self.app, saved=lambda k: "I agree")
+        self.assertEqual((plan.fills, len(plan.problems)), ([], 2))
 
     def test_the_same_follow_up_twice_goes_to_a_person(self):
         twice = [Field(str(n), "If yes, please explain", "text", True) for n in (1, 2)]
