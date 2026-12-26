@@ -30,7 +30,7 @@ class JobStatus(StrEnum):
 
 class ApplicationStatus(StrEnum):
     DRAFT = "draft"           # documents generated, not approved
-    APPROVED = "approved"     # human said yes — safe to send
+    APPROVED = "approved"     # cleared to go, by a person or by their score rule
     SENT = "sent"
     FAILED = "failed"
     REPLIED = "replied"
@@ -50,8 +50,19 @@ TERMINAL_STATUSES = {
 
 class Channel(StrEnum):
     EMAIL = "email"        # cold email to a contact
-    PORTAL = "portal"      # apply on the company's ATS page (human finishes it)
+    PORTAL = "portal"      # apply through the company's own form
     REFERRAL = "referral"
+
+
+class FormState(StrEnum):
+    """Where an approved portal application stands. Empty means ready to go."""
+
+    READY = ""
+    QUESTIONS = "questions"      # waiting for answers from the applicant
+    NEEDS_YOU = "needs_you"      # a person has to finish this one
+    SUBMITTING = "submitting"    # submit is being pressed right now
+    UNCLEAR = "unclear"          # pressed, never confirmed. Never retried.
+    SUBMITTED = "submitted"
 
 
 class _Base:
@@ -100,6 +111,7 @@ class Job(_Base):
     source: str
     external_id: str
     url: str = ""
+    apply_url: str = ""    # the form itself, when it differs from the posting
     location: str = ""
     remote: int = 0
     employment_type: str = ""
@@ -150,6 +162,12 @@ class Application(_Base):
     thread_refs: str = ""
     generator: str = ""
     form_answers: str = ""
+    form_state: str = ""      # FormState. Emails only use submitting and unclear
+    pressed_at: str = ""      # when it was last sent or submit was pressed, whatever came of it
+    form_note: str = ""       # why it is waiting, in words for the applicant
+    form_receipt: str = ""    # JSON list of what was entered
+    form_shot: str = ""       # picture of the form at the end
+    form_tries: int = 0
     sent_at: str = ""
     notes: str = ""
     id: int | None = None
@@ -180,9 +198,10 @@ class Reply(_Base):
     message_id: str = ""
     draft_subject: str = ""
     draft_body: str = ""
-    draft_status: str = "none"        # none | draft | approved | sent
+    draft_status: str = "none"        # none | draft | sending | unclear | sent | done
     draft_generator: str = ""
     responded_at: str = ""
+    claimed_at: str = ""
     id: int | None = None
 
 

@@ -1,5 +1,5 @@
 {
-  "_comment": "Answers to the free text questions application forms keep asking. Each one is yours to edit. Placeholders in {braces} are filled per job, exactly as in templates.json. When an Anthropic key is funded these are rewritten against the specific job description; without one, what is written here is used as it stands, so keep them true and specific.",
+  "_comment": "Answers to the free text questions application forms keep asking. Each one is yours to edit. Placeholders in {braces} are filled per job, exactly as in templates.json. When an AI key is set these are rewritten against the specific job description; without one, what is written here is used as it stands, so keep them true and specific.",
   "about_yourself": {
     "question": "Tell us about yourself.",
     "asked_as": [

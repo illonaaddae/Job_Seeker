@@ -238,7 +238,7 @@ def _freshness_signal(posted_at: str) -> tuple[float, str]:
         return 0.6, "posting date unparseable"
     age_days = (datetime.now(timezone.utc) - posted).days
     if age_days <= 3:
-        return 1.0, f"posted {age_days} day(s) ago"
+        return 1.0, "posted today" if age_days < 1 else f"posted {age_days} day{'s' if age_days != 1 else ''} ago"
     if age_days <= 14:
         return 0.85, f"posted {age_days} days ago"
     if age_days <= 30:

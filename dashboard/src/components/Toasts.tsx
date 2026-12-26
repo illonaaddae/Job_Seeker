@@ -1,68 +1,69 @@
 import { useEffect } from "react";
-import { IconAlert, IconCheck, IconClose, IconInfo } from "./Icons";
 
 export interface Toast {
   id: number;
   tone: "info" | "success" | "error";
   message: string;
   detail?: string;
+  action?: { label: string; run: () => void };
 }
 
-/* The icon has to agree with the tone. The previous version drew a checkmark
-   on every toast, including the failures. */
-const TONE = {
-  info: { colour: "var(--st-blue)", Icon: IconInfo },
-  success: { colour: "var(--st-green)", Icon: IconCheck },
-  error: { colour: "var(--st-red)", Icon: IconAlert },
-} as const;
+/** Errors, and anything that can be undone, stay until they are dealt with. */
+const stays = (toast: Toast) => toast.tone === "error" || Boolean(toast.action);
 
-export function Toasts({
-  toasts,
-  onDismiss,
-}: {
-  toasts: Toast[];
-  onDismiss: (id: number) => void;
-}) {
+/** Adds one, letting go of older passing news but never of something that stays. */
+export function addToast(current: Toast[], toast: Toast): Toast[] {
+  const passing = current.filter((item) => !stays(item)).slice(-1);
+  return [...current.filter((item) => stays(item) || passing.includes(item)), toast];
+}
+
+function Item({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const { id, action } = toast;
+  const keep = stays(toast);
   useEffect(() => {
-    if (!toasts.length) return;
-    const timers = toasts.map((toast) =>
-      window.setTimeout(() => onDismiss(toast.id), toast.tone === "error" ? 9000 : 5000),
-    );
-    return () => timers.forEach(window.clearTimeout);
-  }, [toasts, onDismiss]);
+    if (keep) return;
+    const timer = window.setTimeout(() => onDismiss(id), 8000);
+    return () => window.clearTimeout(timer);
+  }, [id, keep, onDismiss]);
 
   return (
-    <div
-      className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[20rem] flex-col gap-2"
-      aria-live="polite"
-    >
-      {toasts.map((toast) => {
-        const { colour, Icon } = TONE[toast.tone];
-        return (
-          <div
-            key={toast.id}
-            role="status"
-            className="pop animate-pop pointer-events-auto flex items-start gap-2.5 p-3"
-          >
-            <Icon size={14} style={{ color: colour, marginTop: 2, flexShrink: 0 }} />
-            <div className="min-w-0 flex-1">
-              <p className="text-[0.8125rem] font-medium text-ink">{toast.message}</p>
-              {toast.detail ? (
-                <p className="mt-0.5 text-micro leading-relaxed text-muted">{toast.detail}</p>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              onClick={() => onDismiss(toast.id)}
-              className="btn btn-quiet shrink-0"
-              style={{ minHeight: 20, padding: 2 }}
-              aria-label="Dismiss"
-            >
-              <IconClose size={12} />
-            </button>
-          </div>
-        );
-      })}
+    <div className="toast">
+      <p>
+        <b>{toast.message}</b>
+        {toast.detail ? <span className="block text-sm">{toast.detail}</span> : null}
+      </p>
+      {action ? (
+        <button
+          type="button"
+          onClick={() => {
+            action.run();
+            onDismiss(id);
+          }}
+        >
+          {action.label}
+        </button>
+      ) : null}
+      <button type="button" onClick={() => onDismiss(id)}>
+        Close
+      </button>
+    </div>
+  );
+}
+
+/** Shown inside the side panel while one is open, since the page behind is inert. */
+export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
+  const items = (error: boolean) =>
+    toasts
+      .filter((toast) => (toast.tone === "error") === error)
+      .map((toast) => <Item key={toast.id} toast={toast} onDismiss={onDismiss} />);
+  return (
+    <div className="toasts">
+      <div role="alert" aria-atomic="false">
+        {items(true)}
+      </div>
+      <div role="status" aria-atomic="false">
+        {items(false)}
+      </div>
     </div>
   );
 }

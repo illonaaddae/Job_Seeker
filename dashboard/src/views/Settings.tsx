@@ -1,271 +1,201 @@
-import { useState } from "react";
-import { SectionTitle, Tag } from "../components/Primitives";
+import { useEffect, useState } from "react";
 import { api, getToken, setToken } from "../api";
 import { PasswordField } from "../components/PasswordField";
-import { IconAlert, IconCheck } from "../components/Icons";
-import type { Profile, SessionState, Stats } from "../types";
+import { Facts, Loading, LoadFailed, PageHead, Tag, type Notify } from "../components/Ui";
+import type { Profile, SessionState } from "../types";
 
-/** A labelled list of facts. Used for identity and for the guardrails. */
-function Facts({ rows, labelWidth }: { rows: [string, string][]; labelWidth: string }) {
-  return (
-    <dl className="flex flex-col gap-2 text-[0.8125rem]">
-      {rows.map(([label, value]) => (
-        <div key={label} className="grid gap-3" style={{ gridTemplateColumns: `${labelWidth} 1fr` }}>
-          <dt className="label">{label}</dt>
-          <dd className="clip text-ink-2">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/** A group of tags under a plain label. Not a kicker: it names the group. */
-function TagGroup({ label, items }: { label: string; items: string[] }) {
-  if (!items.length) return null;
-  return (
-    <div>
-      <p className="label mb-2">{label}</p>
-      <div className="flex flex-wrap gap-1.5">
-        {items.map((item) => (
-          <Tag key={item}>{item}</Tag>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PasswordCard({ session }: { session: SessionState | null }) {
+function Password({
+  session,
+  onChanged,
+  notify,
+}: {
+  session: SessionState;
+  onChanged: () => void;
+  notify: Notify;
+}) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
-
-  const hasPassword = session?.password_set ?? false;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    setMessage(null);
-
-    if (next.length < 10) {
-      setMessage({ tone: "bad", text: "Use at least 10 characters." });
-      return;
-    }
-    if (next !== confirm) {
-      setMessage({ tone: "bad", text: "The two new passwords do not match." });
-      return;
-    }
-
+    if (next.length < 10) return setError("Use at least 10 characters.");
+    if (next !== again) return setError("The two new passwords are not the same.");
+    setError("");
     setBusy(true);
     try {
       await api.changePassword(current, next);
       setCurrent("");
       setNext("");
-      setConfirm("");
-      setMessage({
-        tone: "ok",
-        text: "Password changed. Every other signed in session was ended.",
-      });
-    } catch (error) {
-      setMessage({ tone: "bad", text: (error as Error).message });
+      setAgain("");
+      notify("success", "Password saved", "Every other device was signed out.");
+      onChanged();
+    } catch (problem) {
+      setError((problem as Error).message);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="region region-pad">
-      <SectionTitle
-        title="Sign in password"
-        subtitle={
-          hasPassword
-            ? "Changing it signs out every other device immediately."
-            : "No password is set yet. Anyone who can reach this dashboard has full access."
-        }
-      />
-
-      {!hasPassword ? (
-        <p
-          className="mb-3 flex items-start gap-2 rounded-[8px] border px-2.5 py-2 text-[0.8125rem] leading-relaxed"
-          style={{
-            borderColor: "color-mix(in oklab, var(--st-amber) 40%, var(--line))",
-            background: "var(--surface-2)",
-            color: "var(--ink-2)",
-          }}
-        >
-          <IconAlert size={14} style={{ color: "var(--st-amber)", marginTop: 2, flexShrink: 0 }} />
-          Set one now. This dashboard can send email in your name.
-        </p>
-      ) : null}
-
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-3">
+    <section className="card">
+      <h2>Password</h2>
+      <p className="text-soft">
+        {session.password_set
+          ? "Changing it signs out every other device."
+          : "None is set. Anyone who can reach this page can use it, so set one before sharing it on a network."}
+      </p>
+      <form onSubmit={submit} className="max-w-md">
+        {session.password_set ? (
+          <PasswordField label="Current password" value={current} onChange={setCurrent} />
+        ) : null}
         <PasswordField
-          label="Current"
-          value={current}
-          onChange={setCurrent}
-          autoComplete="current-password"
-          disabled={!hasPassword}
-          placeholder={hasPassword ? "" : "none set"}
-        />
-        <PasswordField label="New" value={next} onChange={setNext} autoComplete="new-password" />
-        <PasswordField
-          label="Repeat new"
-          value={confirm}
-          onChange={setConfirm}
+          label="New password"
+          value={next}
+          onChange={setNext}
           autoComplete="new-password"
         />
-
-        <div className="flex flex-wrap items-center gap-2.5 sm:col-span-3">
-          <button type="submit" className="btn btn-primary" disabled={busy || !next}>
-            {busy ? "Saving" : hasPassword ? "Change password" : "Set password"}
-          </button>
-          {next ? (
-            <span className="text-label text-muted">
-              {next.length < 10
-                ? `${10 - next.length} more character${10 - next.length === 1 ? "" : "s"} needed`
-                : confirm && next !== confirm
-                  ? "The two new passwords do not match yet"
-                  : "Long enough"}
-            </span>
-          ) : null}
-          {message ? (
-            <span
-              className="text-label"
-              style={{ color: message.tone === "ok" ? "var(--st-green)" : "var(--st-red)" }}
-            >
-              {message.text}
-            </span>
-          ) : null}
-        </div>
+        <PasswordField
+          label="New password again"
+          value={again}
+          onChange={setAgain}
+          autoComplete="new-password"
+        />
+        {error ? (
+          <p role="alert" className="mt-3 font-semibold text-bad">
+            {error}
+          </p>
+        ) : null}
+        <button type="submit" className="btn btn-main mt-4" disabled={busy || !next}>
+          {session.password_set ? "Change password" : "Set password"}
+        </button>
       </form>
-
-      <p className="mt-3 max-w-[75ch] text-micro leading-relaxed text-muted">
-        Only a scrypt hash is stored, never the password itself. It is kept in the database, so a
-        change here survives a restart and a redeploy without touching any configuration.
-      </p>
     </section>
   );
 }
 
-export function Settings({
-  profile,
-  stats,
-  session,
-}: {
-  profile: Profile | null;
-  stats: Stats | null;
-  session: SessionState | null;
-}) {
-  const [token, setTokenValue] = useState(getToken());
-  const [saved, setSaved] = useState(false);
+function ApiToken({ notify }: { notify: Notify }) {
+  const [token, setValue] = useState(getToken());
+  return (
+    <section className="card">
+      <h2>Access from another computer</h2>
+      <p className="text-soft">
+        Only needed when JobSeeker runs somewhere else. Kept in this browser only.
+      </p>
+      <form
+        className="max-w-md"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setToken(token);
+          notify("success", token ? "Access token saved" : "Access token removed");
+        }}
+      >
+        <PasswordField label="Access token" value={token} onChange={setValue} autoComplete="off" />
+        <button type="submit" className="btn mt-4">
+          Save token
+        </button>
+      </form>
+    </section>
+  );
+}
 
-  if (!profile) return null;
-  const identity = profile.identity;
-  const targeting = profile.targeting as Record<string, string[] | number | boolean>;
+const LINKS: [string, string][] = [
+  ["Name", "full_name"],
+  ["Headline", "headline"],
+  ["Email", "email"],
+  ["Phone", "phone"],
+  ["Location", "location"],
+  ["Available", "availability"],
+  ["Website", "website"],
+  ["LinkedIn", "linkedin"],
+  ["GitHub", "github"],
+];
 
-  const identityRows: [string, string][] = (
-    [
-      ["Name", identity.full_name],
-      ["Headline", identity.headline],
-      ["Email", identity.email],
-      ["Phone", identity.phone],
-      ["Location", identity.location],
-      ["Portfolio", identity.website],
-      ["GitHub", identity.github],
-    ] as [string, string | undefined][]
-  )
-    .filter((row): row is [string, string] => Boolean(row[1]))
-    .map(([label, value]) => [label, value]);
+export function Settings({ notify }: { notify: Notify }) {
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [session, setSession] = useState<SessionState | null>(null);
+  const [error, setError] = useState("");
+
+  function load() {
+    Promise.all([api.profile(), api.session()]).then(
+      ([loaded, state]) => {
+        setProfile(loaded);
+        setSession(state);
+        setError("");
+      },
+      (problem: Error) => setError(problem.message),
+    );
+  }
+  useEffect(load, []);
+
+  if (error) return <LoadFailed detail={error} onRetry={load} />;
+  const list = (key: string) => ((profile?.targeting[key] as string[] | undefined) ?? []).join(", ");
 
   return (
-    <div className="grid xl:grid-cols-2 xl:[&>*:nth-child(odd)]:border-r">
-      <section className="region region-pad">
-        <SectionTitle title="Who this engine writes as" subtitle="Loaded from your profile file" />
-        <Facts rows={identityRows} labelWidth="5.5rem" />
-      </section>
-
-      <section className="region region-pad">
-        <SectionTitle
-          title="Guardrails"
-          subtitle="Nothing sends until every one of these passes"
-        />
-        <Facts
-          labelWidth="7rem"
-          rows={[
-            ["Live sending", stats?.send_enabled ? "enabled" : "disabled, dry run only"],
-            ["Daily cap", `${profile.settings.daily_cap} applications`],
-            ["Sent today", `${stats?.sent_today ?? 0}`],
-            ["Draft threshold", `score ${profile.settings.min_score_to_draft}`],
-            ["Send threshold", `score ${profile.settings.min_score_to_send}`],
-            ["Writer", stats?.writer ?? profile.settings.writer],
-          ]}
-        />
-        <p className="mt-3 max-w-[70ch] text-micro leading-relaxed text-muted">
-          Approval is always a human step. The API refuses a live send when the master switch is
-          off, whatever the dashboard asks for.
-        </p>
-      </section>
-
-      <section className="region region-pad flex flex-col gap-4">
-        <SectionTitle title="Target roles" subtitle="What counts as a match" />
-        <TagGroup label="Looking for" items={(targeting.roles as string[] | undefined) ?? []} />
-        <TagGroup
-          label="Ruled out on sight"
-          items={((targeting.exclude_keywords as string[] | undefined) ?? []).slice(0, 14)}
-        />
-      </section>
-
-      <section className="region region-pad flex flex-col gap-4">
-        <SectionTitle
-          title="Skills the scorer looks for"
-          subtitle="Core skills weigh heaviest in the match"
-        />
-        <TagGroup label="Core" items={profile.skills.core} />
-        <TagGroup label="Working knowledge" items={profile.skills.secondary} />
-      </section>
-
-      <div className="xl:col-span-2">
-        <PasswordCard session={session} />
-      </div>
-
-      <section className="region region-pad xl:col-span-2">
-        <SectionTitle
-          title="API access"
-          subtitle="Required when the API is not on localhost. Stored in this browser only."
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="password"
-            value={token}
-            onChange={(event) => {
-              setTokenValue(event.target.value);
-              setSaved(false);
-            }}
-            placeholder="API token"
-            aria-label="API token"
-            className="control w-[17rem]"
-          />
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              setToken(token);
-              setSaved(true);
-            }}
-          >
-            Save
-          </button>
-          {saved ? (
-            <span
-              className="flex items-center gap-1.5 text-label"
-              style={{ color: "var(--st-green)" }}
+    <>
+      <PageHead title="Profile and settings">
+        What every application says about you, and what is connected.
+      </PageHead>
+      {!profile || !session ? (
+        <Loading />
+      ) : (
+        <div className="stack">
+          <div className="two">
+            <section className="card">
+              <h2>About you</h2>
+              <Facts
+                rows={LINKS.filter(([, key]) => profile.identity[key]).map(([label, key]) => [
+                  label,
+                  profile.identity[key],
+                ])}
+              />
+              <p className="mt-3 text-sm text-soft">
+                Read from your profile file in the data folder. Change it there and start JobSeeker
+                again.
+              </p>
+            </section>
+            <section className="card">
+              <h2>What is connected</h2>
+              <ul className="rows">
+                {(profile.readiness ?? []).map((check) => (
+                  <li key={check.key}>
+                    <span className="grow">
+                      <Tag dot={check.ready ? "--ok" : "--field"}>{check.label}</Tag>
+                      <small className="block">{check.ready ? "Ready" : check.how}</small>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+          <section className="card">
+            <h2>What counts as a match</h2>
+            <Facts
+              rows={(
+                [
+                  ["Jobs you want", list("roles")],
+                  ["Never show", list("exclude_keywords")],
+                  ["Your main skills", profile.skills.core.join(", ")],
+                  ["Also useful", profile.skills.secondary.join(", ")],
+                ] as [string, string][]
+              ).filter(([, value]) => value)}
+            />
+          </section>
+          <Password session={session} onChanged={load} notify={notify} />
+          <ApiToken notify={notify} />
+          {session.auth_required ? (
+            <button
+              type="button"
+              className="btn justify-self-start"
+              onClick={() => void api.signOut()}
             >
-              <IconCheck size={13} />
-              Saved
-            </span>
+              Sign out
+            </button>
           ) : null}
         </div>
-      </section>
-    </div>
+      )}
+    </>
   );
 }

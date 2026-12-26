@@ -1,0 +1,18 @@
+<!doctype html><title>Acme</title><div id="form">
+<div class="_autofillPane_1"><input type="file"><h3>Autofill from resume</h3><button>Upload file</button></div>
+<div class="_fieldEntry_1"><label class="_heading_1 _required_1" for="n">Name</label><input id="n" name="_systemfield_name" required></div>
+<div class="_fieldEntry_1"><label class="_heading_1 _required_1" for="e">Email</label><input id="e" type="email" required></div>
+<div class="_fieldEntry_1"><label class="_heading_1 _required_1" for="r">Resume</label><div><input id="r" type="file" required style="position:absolute;width:1px;height:1px;clip:rect(0,0,0,0)"><button type="button">Upload File</button><p>or drag and drop here</p></div></div>
+<div class="_fieldEntry_1"><label class="_heading_1 _required_1" for="v">Will you require employer sponsorship for a visa?</label><div role="group" class="_yesno"><button type="button">Yes</button><button type="button">No</button><input type="checkbox" name="v" tabindex="-1" style="display:none"></div></div>
+<div class="_fieldEntry_1"><label class="_heading_1" for="o">Any open source work to share?</label><textarea id="o"></textarea></div>
+<div class="_fieldEntry_1"><label class="_heading_1 _required_1" for="w">Why do you want to join Acme?</label><textarea id="w" required></textarea></div>
+<button type="submit" id="s">Submit Application</button></div>
+<script>
+let v=null;document.querySelectorAll('._yesno button').forEach(b=>b.onclick=()=>{v=b.textContent});
+document.getElementById('r').onchange=e=>{setTimeout(()=>{document.getElementById('n').value='Read Wrongly From CV'},300)};
+document.getElementById('s').onclick=()=>{const g=i=>document.getElementById(i);
+ if(window.CHALLENGE){const f=document.createElement('iframe');f.src='https://newassets.hcaptcha.com/captcha/v1/x';f.style='width:400px;height:500px;position:fixed;top:10px;left:10px';document.body.append(f);return}
+ if(window.SILENT){fetch('/submitted',{method:'POST',body:'{}'});return}
+ if(window.REFUSE){const d=document.createElement('div');d.setAttribute('role','alert');d.textContent='Your application was flagged as possible spam.';document.body.prepend(d);return}
+ fetch('/submitted',{method:'POST',body:JSON.stringify({name:g('n').value,email:g('e').value,cv:g('r').files[0]?.name,visa:v,why:g('w').value,oss:g('o').value})}).then(()=>{document.getElementById('form').innerHTML='<p>Your application was successfully submitted.</p>'})};
+</script>

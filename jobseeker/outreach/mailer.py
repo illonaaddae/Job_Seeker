@@ -43,6 +43,7 @@ class SendResult:
     error: str = ""
     dry_run: bool = False
     sent_at: str = ""
+    unclear: bool = False     # it may have gone out. Never retry without asking
 
 
 class Mailer:
@@ -92,6 +93,11 @@ class Mailer:
         in_reply_to: str = "",
         references: str = "",
     ) -> EmailMessage:
+        # Mail that comes in can carry line breaks in its subject and ids. They
+        # may not go back out in a header.
+        to, subject, in_reply_to, references = (
+            " ".join(value.split()) for value in (to, subject, in_reply_to, references)
+        )
         message = EmailMessage()
         message["From"] = (
             formataddr((self.sender_name, self.sender_email))
@@ -151,7 +157,7 @@ class Mailer:
                 in_reply_to=in_reply_to,
                 references=references,
             )
-        except SendBlocked as exc:
+        except (SendBlocked, OSError, ValueError) as exc:
             return SendResult(ok=False, recipient=to, error=str(exc))
 
         message_id = message["Message-ID"]
@@ -168,16 +174,21 @@ class Mailer:
             return SendResult(ok=False, recipient=to, error=why)
 
         context = ssl.create_default_context()
+        handing_over = delivered = False
         try:
             if self.port == 465:
                 with smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=45) as smtp:
                     smtp.login(self.sender_email, self.password)
+                    handing_over = True
                     smtp.send_message(message)
+                    delivered = True
             else:
                 with smtplib.SMTP(self.host, self.port, timeout=45) as smtp:
                     smtp.starttls(context=context)
                     smtp.login(self.sender_email, self.password)
+                    handing_over = True
                     smtp.send_message(message)
+                    delivered = True
         except smtplib.SMTPAuthenticationError as exc:
             return SendResult(
                 ok=False,
@@ -188,7 +199,19 @@ class Mailer:
                 ),
             )
         except Exception as exc:  # noqa: BLE001
-            return SendResult(ok=False, recipient=to, error=f"{type(exc).__name__}: {exc}")
+            # Saying goodbye can fail after the message was accepted. That is
+            # still sent. A connection lost in the middle could be either.
+            refused = isinstance(exc, (
+                smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused,
+                smtplib.SMTPNotSupportedError, ValueError,
+            ))
+            if not delivered:
+                unclear = handing_over and not refused
+                return SendResult(
+                    ok=False, recipient=to, unclear=unclear,
+                    error="the mail server never confirmed it. Check your Sent folder"
+                    if unclear else f"{type(exc).__name__}: {exc}",
+                )
 
         log.ok(f"sent '{subject}' to {to}")
         return SendResult(

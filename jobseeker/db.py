@@ -29,6 +29,8 @@ from .models import (
     utcnow,
 )
 
+EVERY = -1     # as a limit: SQLite reads a negative one as no limit
+
 SCHEMA_VERSION = 1
 
 SCHEMA = """
@@ -70,6 +72,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_external ON jobs(source, external_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(score DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_rank ON jobs(score DESC, discovered_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_rank ON jobs(status, score DESC, discovered_at DESC, id);
 
 CREATE TABLE IF NOT EXISTS contacts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,13 +155,26 @@ CREATE TABLE IF NOT EXISTS suppressions (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS form_questions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    key            TEXT NOT NULL,
+    label          TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    options        TEXT NOT NULL DEFAULT '[]',
+    answer         TEXT NOT NULL DEFAULT '',
+    reuse          INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    answered_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_form_questions_one ON form_questions(application_id, key);
+CREATE INDEX IF NOT EXISTS idx_form_questions_key ON form_questions(key, reuse);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 """
-
-_local = threading.local()
 
 
 class Database:
@@ -173,21 +190,24 @@ class Database:
         self.journal_mode = (
             journal_mode or os.environ.get("SQLITE_JOURNAL_MODE") or "WAL"
         ).upper()
+        # Belongs to this object. Filing connections under id(self) in one shared
+        # place handed a new Database the connection of one already gone, because
+        # Python reuses ids.
+        self._local = threading.local()
         self._init_schema()
 
     # ---------------------------------------------------------------- plumbing
 
     @property
     def conn(self) -> sqlite3.Connection:
-        key = f"conn_{id(self)}"
-        conn = getattr(_local, key, None)
+        conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
             conn.row_factory = sqlite3.Row
             conn.execute(f"PRAGMA journal_mode={self.journal_mode}")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=10000")
-            setattr(_local, key, conn)
+            self._local.conn = conn
         return conn
 
     def _init_schema(self) -> None:
@@ -203,8 +223,15 @@ class Database:
         makes this safe to run on every start.
         """
         additions = {
+            "jobs": {"apply_url": "TEXT DEFAULT ''"},
             "applications": {
                 "form_answers": "TEXT DEFAULT '{}'",
+                "form_state": "TEXT DEFAULT ''",
+                "form_note": "TEXT DEFAULT ''",
+                "form_receipt": "TEXT DEFAULT ''",
+                "form_shot": "TEXT DEFAULT ''",
+                "form_tries": "INTEGER DEFAULT 0",
+                "pressed_at": "TEXT DEFAULT ''",
             },
             "replies": {
                 "draft_subject": "TEXT DEFAULT ''",
@@ -213,6 +240,7 @@ class Database:
                 "draft_generator": "TEXT DEFAULT ''",
                 "responded_at": "TEXT DEFAULT ''",
                 "message_id": "TEXT DEFAULT ''",
+                "claimed_at": "TEXT DEFAULT ''",
             },
         }
         for table, columns in additions.items():
@@ -255,6 +283,22 @@ class Database:
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         row = self.one("SELECT value FROM settings WHERE key = ?", (key,))
         return row["value"] if row else default
+
+    def reserve(self, key: str, limit: int) -> bool:
+        """Count one use of something limited. False when the limit is reached.
+
+        One statement, so two processes asking together cannot both take the
+        last place.
+        """
+        if limit <= 0:
+            return False
+        cur = self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?, '1') ON CONFLICT(key) DO UPDATE "
+            "SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+            "WHERE CAST(value AS INTEGER) < ?",
+            (key, limit),
+        )
+        return cur.rowcount == 1
 
     # --------------------------------------------------------------- companies
 
@@ -314,7 +358,8 @@ class Database:
             job_id = int(existing["id"])
             self.conn.execute(
                 "UPDATE jobs SET title=?, url=?, location=?, remote=?, employment_type=?, "
-                "department=?, description=?, salary=?, posted_at=?, company_id=COALESCE(?, company_id) "
+                "department=?, description=?, salary=?, posted_at=?, company_id=COALESCE(?, company_id), "
+                "apply_url=? "
                 "WHERE id=?",
                 (
                     job.title,
@@ -327,6 +372,7 @@ class Database:
                     job.salary,
                     job.posted_at,
                     job.company_id,
+                    job.apply_url,
                     job_id,
                 ),
             )
@@ -334,7 +380,8 @@ class Database:
         cur = self.conn.execute(
             "INSERT INTO jobs(company_id, company_name, source, external_id, title, url, location, "
             "remote, employment_type, department, description, salary, posted_at, score, "
-            "score_breakdown, status, discovered_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "score_breakdown, status, discovered_at, apply_url) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 job.company_id,
                 job.company_name,
@@ -353,9 +400,14 @@ class Database:
                 json.dumps(job.score_breakdown),
                 job.status,
                 job.discovered_at,
+                job.apply_url,
             ),
         )
         return int(cur.lastrowid or 0), True
+
+    def job_ids(self, status: str | None = None) -> list[int]:
+        where, params = self._job_filter(status, None, None, None)
+        return [int(r["id"]) for r in self.query(f"SELECT id FROM jobs {where} ORDER BY id", params)]
 
     def get_job(self, job_id: int) -> Job | None:
         row = self.one("SELECT * FROM jobs WHERE id = ?", (job_id,))
@@ -370,9 +422,32 @@ class Database:
         search: str | None = None,
         limit: int = 100,
         offset: int = 0,
-        order: str = "score DESC, discovered_at DESC",
+        order: str = "score DESC, discovered_at DESC, id",
     ) -> list[Job]:
-        clauses, params = [], []
+        where, params = self._job_filter(status, min_score, source, search)
+        rows = self.query(
+            f"SELECT * FROM jobs {where} ORDER BY {order} LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
+        return [Job.from_row(r) for r in rows]
+
+    def count_jobs(
+        self,
+        *,
+        status: str | None = None,
+        min_score: float | None = None,
+        source: str | None = None,
+        search: str | None = None,
+    ) -> int:
+        where, params = self._job_filter(status, min_score, source, search)
+        return int(self.scalar(f"SELECT COUNT(*) FROM jobs {where}", tuple(params)) or 0)
+
+    @staticmethod
+    def _job_filter(
+        status: str | None, min_score: float | None, source: str | None, search: str | None
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
         if status:
             clauses.append("status = ?")
             params.append(status)
@@ -385,12 +460,7 @@ class Database:
         if search:
             clauses.append("(title LIKE ? OR company_name LIKE ?)")
             params.extend([f"%{search}%", f"%{search}%"])
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self.query(
-            f"SELECT * FROM jobs {where} ORDER BY {order} LIMIT ? OFFSET ?",
-            (*params, limit, offset),
-        )
-        return [Job.from_row(r) for r in rows]
+        return (f"WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
     def update_job_score(self, job_id: int, score: float, breakdown: dict[str, Any]) -> None:
         self.conn.execute(
@@ -446,7 +516,7 @@ class Database:
 
     def upsert_application(self, app: Application) -> int:
         existing = self.one(
-            "SELECT id, status, sent_at, message_id FROM applications WHERE job_id = ?",
+            "SELECT id, status, sent_at, pressed_at FROM applications WHERE job_id = ?",
             (app.job_id,),
         )
         now = utcnow()
@@ -456,7 +526,9 @@ class Database:
             # Rewriting the letter must not undo a decision about it. An
             # approval is a human act, and something already sent is history.
             protected = {"approved", "sent", "replied", "interview", "offer", "rejected", "ghosted"}
-            status = existing["status"] if existing["status"] in protected else app.status
+            gone = existing["sent_at"] or existing["pressed_at"]
+            keep = existing["status"] in protected or gone
+            status = existing["status"] if keep else app.status
 
             self.conn.execute(
                 "UPDATE applications SET company_id=?, contact_id=?, channel=?, status=?, "
@@ -517,20 +589,43 @@ class Database:
         return Application.from_row(row) if row else None
 
     def list_applications(
-        self, *, status: str | None = None, limit: int = 200, offset: int = 0
+        self,
+        *,
+        status: str | None = None,
+        channel: str | None = None,
+        search: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[Application]:
+        clauses, params = [], []
         if status:
-            rows = self.query(
-                "SELECT * FROM applications WHERE status = ? ORDER BY updated_at DESC "
-                "LIMIT ? OFFSET ?",
-                (status, limit, offset),
-            )
-        else:
-            rows = self.query(
-                "SELECT * FROM applications ORDER BY updated_at DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            )
+            clauses.append("status = ?")
+            params.append(str(status))
+        if channel:
+            clauses.append("channel = ?")
+            params.append(str(channel))
+        if search:
+            clauses.append("job_id IN (SELECT id FROM jobs WHERE title LIKE ? OR company_name LIKE ?)")
+            params.extend([f"%{search}%", f"%{search}%"])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.query(
+            f"SELECT * FROM applications {where} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
         return [Application.from_row(r) for r in rows]
+
+    def application_counts(self, search: str | None = None) -> dict[str, int]:
+        """How many applications sit at each status, and in all."""
+        found = f"%{search or ''}%"
+        counts = {
+            r["status"]: int(r["n"])
+            for r in self.query(
+                "SELECT a.status, COUNT(*) AS n FROM applications a LEFT JOIN jobs j ON j.id = a.job_id "
+                "WHERE ? = '%%' OR j.title LIKE ? OR j.company_name LIKE ? GROUP BY a.status",
+                (found, found, found),
+            )
+        }
+        return {**counts, "all": sum(counts.values())}
 
     def set_application_status(self, app_id: int, status: str | ApplicationStatus, **extra: Any) -> None:
         assignments = ["status = ?", "updated_at = ?"]
@@ -553,13 +648,179 @@ class Database:
             or 0
         )
 
-    def has_contacted_company(self, company_id: int, within_days: int) -> bool:
+    def used_since(self, iso_timestamp: str) -> int:
+        """Applications that count towards the daily limit.
+
+        Everything sent, and everything where submit was pressed without a clear
+        answer: the company may well have those too.
+        """
+        return int(
+            self.scalar(
+                "SELECT COUNT(*) FROM applications WHERE pressed_at >= ? OR (sent_at >= ? AND "
+                "status IN ('sent','replied','interview','offer','rejected','ghosted'))",
+                (iso_timestamp, iso_timestamp),
+            )
+            or 0
+        )
+
+    def has_contacted_company(
+        self, company_id: int, within_days: int, *, besides: int = 0
+    ) -> bool:
+        """Whether this company has, or may have, a recent application.
+
+        `besides` leaves out the application being decided about.
+        """
         row = self.one(
-            "SELECT 1 FROM applications WHERE company_id = ? AND sent_at <> '' "
-            "AND julianday('now') - julianday(sent_at) < ? LIMIT 1",
-            (company_id, within_days),
+            "SELECT 1 FROM applications WHERE company_id = ? AND id <> ? AND "
+            "julianday('now') - julianday(MAX(COALESCE(sent_at, ''), COALESCE(pressed_at, ''))) < ? "
+            "LIMIT 1",
+            (company_id, besides, within_days),
         )
         return row is not None
+
+    def undrafted_jobs(self, min_score: float, limit: int) -> list[Job]:
+        """The best jobs with no application yet.
+
+        The "no application" test belongs in the query. Taking the top scoring
+        jobs first and filtering afterwards works until the top ones have all
+        been drafted, and then finds nothing ever again.
+        """
+        rows = self.query(
+            "SELECT j.* FROM jobs j WHERE j.score >= ? AND j.status IN ('scored', 'shortlisted') "
+            "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id) "
+            "ORDER BY j.score DESC, j.discovered_at DESC LIMIT ?",
+            (min_score, limit),
+        )
+        return [Job.from_row(r) for r in rows]
+
+    # ---------------------------------------------------------- form questions
+
+    def claim_application(
+        self, app_id: int, since: str, cap: int, cooldown_days: int = 0
+    ) -> bool:
+        """Take the right to send this application, once, inside the limits.
+
+        Checked and taken in one transaction, so the scheduled run, the
+        dashboard and the command line cannot send the same one twice, pass the
+        daily limit together, or both write to one company.
+        """
+        with self.tx() as conn:
+            if self.used_since(since) >= cap:
+                return False
+            row = conn.execute(
+                "SELECT company_id FROM applications WHERE id = ?", (app_id,)
+            ).fetchone()
+            if row and row["company_id"] and cooldown_days and self.has_contacted_company(
+                int(row["company_id"]), cooldown_days, besides=app_id
+            ):
+                return False
+            now = utcnow()
+            cur = conn.execute(
+                "UPDATE applications SET form_state = 'submitting', pressed_at = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'approved' AND form_state = '' AND pressed_at = ''",
+                (now, now, app_id),
+            )
+            return cur.rowcount == 1
+
+    def move_application(
+        self, app_id: int, expected: tuple[str, str], status: str, **extra: Any
+    ) -> bool:
+        """Change an application only if it is still where the caller last saw it.
+
+        `expected` is (status, form_state). False means somebody else, or another
+        run, got there first and their decision stands.
+        """
+        changes = {"status": str(status), "updated_at": utcnow(), **extra}
+        cur = self.conn.execute(
+            f"UPDATE applications SET {', '.join(f'{key} = ?' for key in changes)} "
+            "WHERE id = ? AND status = ? AND form_state = ?",
+            (*(str(v) if isinstance(v, str) else v for v in changes.values()),
+             app_id, str(expected[0]), str(expected[1])),
+        )
+        return cur.rowcount == 1
+
+    def recover_stuck(self, before: str) -> None:
+        """Anything a crash left half sent becomes a question, never a retry."""
+        self.conn.execute(
+            "UPDATE applications SET form_state = 'unclear', "
+            "form_note = 'JobSeeker stopped while sending this' "
+            "WHERE form_state = 'submitting' AND updated_at < ?",
+            (before,),
+        )
+        self.conn.execute(
+            "UPDATE replies SET draft_status = 'unclear' "
+            "WHERE draft_status = 'sending' AND claimed_at < ?",
+            (before,),
+        )
+
+    def ask(self, app_id: int, key: str, label: str, kind: str, options: list[str]) -> bool:
+        """Record a question for the applicant. False if they already answered it."""
+        answered = self.scalar(
+            "SELECT 1 FROM form_questions WHERE application_id = ? AND key = ? AND answer <> ''",
+            (app_id, key),
+        )
+        self.conn.execute(
+            "INSERT INTO form_questions(application_id, key, label, kind, options, created_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(application_id, key) DO UPDATE SET "
+            "label = excluded.label, kind = excluded.kind, options = excluded.options",
+            (app_id, key, label, kind, json.dumps(options), utcnow()),
+        )
+        return not answered
+
+    def saved_answer(self, app_id: int, key: str) -> str:
+        """This application's own answer, or the latest one kept for reuse."""
+        return str(
+            self.scalar(
+                "SELECT answer FROM form_questions WHERE key = ? AND answer <> '' "
+                "AND (application_id = ? OR reuse = 1) "
+                "ORDER BY application_id = ? DESC, answered_at DESC, id DESC LIMIT 1",
+                (key, app_id, app_id),
+            )
+            or ""
+        )
+
+    def form_question(self, question_id: int) -> dict[str, Any] | None:
+        row = self.one("SELECT * FROM form_questions WHERE id = ?", (question_id,))
+        return {**dict(row), "options": json.loads(row["options"])} if row else None
+
+    def open_questions(self, *, key: str = "", app_id: int = 0) -> list[dict[str, Any]]:
+        """What still needs an answer: a screenful, or all for one key or application."""
+        extra, params, most = "", [], 300
+        if key:
+            extra, most = extra + "AND q.key = ? ", -1
+            params.append(key)
+        if app_id:
+            extra, most = extra + "AND q.application_id = ? ", -1
+            params.append(app_id)
+        rows = self.query(
+            "SELECT q.*, j.title, j.company_name, j.id AS job_id FROM form_questions q "
+            "JOIN applications a ON a.id = q.application_id JOIN jobs j ON j.id = a.job_id "
+            f"WHERE q.answer = '' AND a.status = 'approved' AND a.form_state = 'questions' {extra}"
+            "ORDER BY j.score DESC, q.id LIMIT ?",
+            (*params, most),
+        )
+        return [{**dict(r), "options": json.loads(r["options"])} for r in rows]
+
+    def kept_answers(self) -> list[dict[str, Any]]:
+        """Answers used on every form, newest wording of each."""
+        rows = self.query(
+            "SELECT q.*, j.company_name FROM form_questions q "
+            "JOIN applications a ON a.id = q.application_id JOIN jobs j ON j.id = a.job_id "
+            "WHERE q.reuse = 1 AND q.answer <> '' AND q.id = ("
+            "  SELECT id FROM form_questions k WHERE k.key = q.key AND k.reuse = 1 AND k.answer <> '' "
+            "  ORDER BY k.answered_at DESC, k.id DESC LIMIT 1) ORDER BY q.answered_at DESC LIMIT 300"
+        )
+        return [{**dict(r), "options": json.loads(r["options"])} for r in rows]
+
+    def save_answer(self, question_id: int, answer: str, reuse: bool) -> None:
+        self.conn.execute(
+            "UPDATE form_questions SET answer = ?, reuse = ?, answered_at = ? WHERE id = ?",
+            (answer, int(reuse), utcnow() if answer else "", question_id),
+        )
+
+    def forget_answer(self, key: str) -> None:
+        """Stop reusing an answer. Applications already sent keep their record."""
+        self.conn.execute("UPDATE form_questions SET reuse = 0 WHERE key = ?", (key,))
 
     # --------------------------------------------------------------- followups
 
@@ -576,8 +837,28 @@ class Database:
             "SELECT f.*, a.status AS app_status FROM followups f "
             "JOIN applications a ON a.id = f.application_id "
             "WHERE f.status = 'pending' AND f.due_at <= ? AND a.status = 'sent' "
+            # After a week with the computer off both can be due. The last note
+            # still waits its turn, a few days behind the first.
+            "AND NOT EXISTS (SELECT 1 FROM followups e WHERE e.application_id = f.application_id "
+            "  AND e.sequence_no < f.sequence_no AND (e.status IN ('pending', 'sending') "
+            "  OR (e.sent_at <> '' AND julianday('now') - julianday(e.sent_at) < 3))) "
             "ORDER BY f.due_at ASC LIMIT ?",
             (now_iso, limit),
+        )
+
+    def claim_followup(self, followup_id: int) -> bool:
+        """Take a follow up for sending, so two runs cannot both send it."""
+        cur = self.conn.execute(
+            "UPDATE followups SET status = 'sending' WHERE id = ? AND status = 'pending'",
+            (followup_id,),
+        )
+        return cur.rowcount == 1
+
+    def release_followup(self, followup_id: int, status: str = "pending") -> None:
+        # An unclear one may have arrived, so the next has to keep its distance.
+        self.conn.execute(
+            "UPDATE followups SET status = ?, sent_at = ? WHERE id = ?",
+            (status, utcnow() if status == "unclear" else "", followup_id),
         )
 
     def mark_followup_sent(self, followup_id: int, message_id: str) -> None:
@@ -611,6 +892,16 @@ class Database:
         )
         return int(cur.lastrowid or 0)
 
+    def reply_seen(self, uid: str, application_id: int | None, subject: str, snippet: str) -> bool:
+        """Whether this message was already read on an earlier day."""
+        return bool(
+            self.scalar(
+                "SELECT 1 FROM replies WHERE uid = ? OR "
+                "(application_id = ? AND subject = ? AND snippet = ?) LIMIT 1",
+                (uid, application_id, subject, snippet),
+            )
+        )
+
     def replies_awaiting_response(self, limit: int = 20) -> list[Reply]:
         """Human replies that deserve an answer and have not had one drafted."""
         rows = self.query(
@@ -623,19 +914,60 @@ class Database:
 
     def replies_with_drafts(self, status: str = "draft", limit: int = 20) -> list[Reply]:
         rows = self.query(
-            "SELECT * FROM replies WHERE draft_status = ? ORDER BY received_at DESC LIMIT ?",
-            (status, limit),
+            "SELECT * FROM replies WHERE draft_status = ? OR (? = 'draft' AND draft_status = 'unclear') "
+            "ORDER BY received_at DESC LIMIT ?",
+            (status, status, limit),
         )
         return [Reply.from_row(r) for r in rows]
 
     def save_reply_draft(
         self, reply_id: int, subject: str, body: str, generator: str, status: str = "draft"
-    ) -> None:
-        self.conn.execute(
-            "UPDATE replies SET draft_subject=?, draft_body=?, draft_generator=?, "
-            "draft_status=? WHERE id=?",
+    ) -> bool:
+        """Keep a draft. False when the reply has been dealt with meanwhile."""
+        cur = self.conn.execute(
+            "UPDATE replies SET draft_subject=?, draft_body=?, draft_generator=?, draft_status=? "
+            "WHERE id=? AND draft_status IN ('draft', 'none', '') AND responded_at = ''",
             (subject, body, generator, status, reply_id),
         )
+        return cur.rowcount == 1
+
+    def claim_reply(self, reply_id: int, body: str, *, not_sent: bool = False) -> bool:
+        """Take a reply for sending. Only one caller can, so it is sent once.
+
+        `not_sent` is the applicant confirming that an unclear one never left.
+        """
+        cur = self.conn.execute(
+            "UPDATE replies SET draft_status = 'sending', draft_body = ?, claimed_at = ? "
+            "WHERE id = ? AND responded_at = '' AND "
+            "(draft_status IN ('draft', 'none', '') OR (? AND draft_status = 'unclear'))",
+            (body, utcnow(), reply_id, int(not_sent)),
+        )
+        return cur.rowcount == 1
+
+    def release_reply(self, reply_id: int, status: str = "draft") -> None:
+        self.conn.execute("UPDATE replies SET draft_status = ? WHERE id = ?", (status, reply_id))
+
+    def close_reply(self, reply_id: int) -> bool:
+        """The applicant dealt with it elsewhere, so stop asking about it."""
+        cur = self.conn.execute(
+            "UPDATE replies SET draft_status = 'done' WHERE id = ? "
+            "AND draft_status IN ('draft', 'none', '', 'unclear')",
+            (reply_id,),
+        )
+        return cur.rowcount == 1
+
+    def undecided_by_score(self, lowest: int, step: int = 5) -> list[dict[str, int]]:
+        """How many shortlisted jobs with no application sit in each score band."""
+        found = {
+            int(r["band"]): int(r["n"])
+            for r in self.query(
+                "SELECT MIN(95, CAST(j.score / ? AS INTEGER) * ?) AS band, COUNT(*) AS n FROM jobs j "
+                "LEFT JOIN applications a ON a.job_id = j.id "
+                "WHERE a.id IS NULL AND j.status = 'shortlisted' AND j.score >= ? GROUP BY band",
+                (step, step, lowest),
+            )
+        }
+        return [{"score": s, "count": found.get(s, 0)} for s in range(lowest, 100, step)]
 
     def mark_reply_responded(self, reply_id: int) -> None:
         self.conn.execute(

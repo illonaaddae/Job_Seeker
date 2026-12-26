@@ -13,16 +13,17 @@ this file is what the product *is*, and it should outlast any visual system.
 
 An autonomous job application engine. It reads real job descriptions from ATS
 boards, scores them against who the owner actually is, writes something specific
-to each one, and never sends anything the owner has not approved.
+to each one, and applies by the rules the owner has set: by email, or by filling
+in the company's own form.
 
-It is a **personal tool for one person**, not a product with customers. That
-single fact drives most of the design: there is no multi-tenancy, no onboarding
-funnel, no billing, and the dashboard can assume its reader already knows what
-the engine does.
+It is a **personal tool for one person today**. The owner wants it to be good
+enough to open to other people one day, so the screens explain themselves and
+assume nothing about how the engine works. There are no accounts, no onboarding
+and no billing yet.
 
 ## The unique mechanism
 
-Explainable scoring plus a hard human gate.
+Explainable scoring, plus limits the owner sets.
 
 Every role gets 0–100 assembled from six **named** signals — title fit, skill
 overlap, seniority, location, freshness, and how much description there is to
@@ -30,9 +31,9 @@ work with. The breakdown is stored with the job, so the product can always say
 *why* something was skipped instead of showing a mysterious number. Roles can
 also be blocked outright by senior titles, wrong stacks, or excluded keywords.
 
-Drafting and sending are separate stages with a person in between. The engine
-can find a thousand roles and write a hundred letters; it cannot email a
-stranger in the owner's name until the owner says so.
+Every application needs a yes. By default the owner gives it. On the Autopilot
+page they can let anything above a chosen score go out alone. The master switch,
+`SEND_ENABLED`, lives in `.env` and no screen can turn it on.
 
 ## Who uses it, and the real scene
 
@@ -52,7 +53,7 @@ not serve one of them is decoration.
 ## The pipeline
 
 ```
-discover → score → draft → approve → send → follow up → read replies
+discover → score → draft → approve → apply or send → follow up → read replies
 ```
 
 - **discover** — pulls open roles from Greenhouse, Lever, Ashby, Workable,
@@ -60,8 +61,11 @@ discover → score → draft → approve → send → follow up → read replies
 - **score** — ranks every role against the profile, with stored reasons.
 - **draft** — writes the letter, a CV reordered for the posting, and the email
   that carries them.
-- **approve** — a human decision. Never automated, by design.
-- **send** — capped and paced, suppressed per company by a cooldown.
+- **approve** — the owner, or the owner's score rule.
+- **apply** — fills in and submits Greenhouse, Lever and Ashby forms in the
+  owner's own Chrome. Stops to ask when it has no answer.
+- **send** — email. Capped and paced, suppressed per company by a cooldown. Both
+  ways of applying share one daily limit.
 - **follow up** — twice, in the original thread, then it stops.
 - **read replies** — IMAP sync, matched back to the causing application by
   threading headers, classified, and used to update the funnel. A reply cancels
@@ -71,7 +75,7 @@ discover → score → draft → approve → send → follow up → read replies
 
 These are commitments, not preferences. Breaking one is a bug.
 
-- **Approval is always human.** The API refuses a live send when the master
+- **The master switch is not on any screen.** The API refuses a live send when the master
   switch is off, whatever the dashboard asks for.
 - **No em dashes or en dashes in generated copy.** Anywhere. They are the
   clearest tell of machine-written text, and the style guard enforces it
@@ -80,11 +84,16 @@ These are commitments, not preferences. Breaking one is a bug.
   names the company, names the role, and cites something concrete. A sentence
   that would survive a find-and-replace of the company name is not worth
   sending.
-- **No runtime dependencies.** The engine runs on the Python standard library
+- **No runtime dependencies for the engine.** Playwright is an optional add-on for
+  company forms. Everything else runs on the Python standard library
   alone: its own PDF writer, its own HTTP client, SQLite for state,
   `http.server` for the API. Python 3.11+.
-- **Portal applications are never auto-submitted.** Every major ATS forbids it.
-  The product removes the tedium instead, via a copy-ready apply pack.
+- **A form is never guessed at.** Unknown required questions go to the owner.
+- **Submit is never pressed twice** for one application, even after a crash.
+- **Robot checks are never bypassed**, and automation is never disguised.
+- **A company that asks for no AI or automation is skipped.**
+- **AI never spends without permission.** It starts off, stays inside the credit the
+  owner entered, and stops while some is left. There is also a daily call limit.
 - **Secrets stay in `.env` and the database.** Only a scrypt hash of the
   dashboard password is stored, never the password.
 
@@ -96,12 +105,15 @@ flipped and a confirmation is typed.
 | Guardrail | Value |
 |---|---|
 | Live sending | disabled (`SEND_ENABLED=false`) |
-| Daily send cap | 12 applications |
+| Daily limit | 12 applications, changed on the Autopilot page (25 at most) |
+| Approve alone | off |
+| Company forms | off |
+| AI calls | 120 a day |
 | Per-company cooldown | 45 days |
 | Draft threshold | score 55 |
 | Send threshold | score 62 |
 | Follow-up schedule | day 6, then day 14 |
-| Writer | `auto` → Claude when a key is present, else the template writer |
+| Writer | `auto` → OpenAI, then Anthropic, then the template writer |
 
 ## What success looks like
 
@@ -121,14 +133,11 @@ good letters is a success; one where they scrolled a lot is not.
 - Cheerful copy. The product's voice is plain and specific. **[assumed: from the
   existing copy, which consistently states mechanism over benefit.]**
 
-## Deployment
+## Where it runs
 
-Runs locally with `./run serve`, which serves the JSON API and the built
-dashboard from `dashboard/dist` on one port. Deploys to Azure as a container
-(the runtime plus the source).
+On the owner's computer with `./run serve`, which serves the API and the built
+dashboard on one port. `./run schedule install` adds a weekday run on a Mac.
+Company forms only work there, because they use the owner's Chrome.
 
-A GitHub Actions workflow (`.github/workflows/daily.yml`) runs weekdays at 06:00
-UTC against a **deployed** instance, executing discover, score, draft, replies,
-respond, followup and digest. It deliberately does **not** run `send`. It is
-gated on the `JOBSEEKER_URL` repository variable and skips entirely when that is
-unset, which is the current state — so no automation is live today.
+Scripts for Azure remain in `deploy/`. The owner has said it does not need to be
+on Azure.

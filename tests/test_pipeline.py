@@ -3,8 +3,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from jobseeker.config import Settings
+from jobseeker.db import Database
 from jobseeker.models import Application, ApplicationStatus, Company, Job, JobStatus
 from jobseeker.pipeline import Pipeline
 
@@ -53,6 +56,13 @@ class PipelineTestCase(unittest.TestCase):
 
 
 class TestPersistence(PipelineTestCase):
+    def test_a_new_database_never_gets_an_old_ones_connection(self):
+        for n in range(50):
+            db = Database(Path(self.tmp.name) / f"{n}.db")
+            self.assertEqual(db.get_setting("mine", ""), "")
+            db.set_setting("mine", "yes")
+            del db
+
     def test_jobs_are_deduplicated_by_source_and_id(self):
         self._seed_job()
         _, was_new = self.pipeline.db.upsert_job(
@@ -128,6 +138,62 @@ class TestSendGuardrails(PipelineTestCase):
         )
         # Nothing may be marked sent by a dry run.
         self.assertEqual(self.pipeline.db.funnel()["sent"], 0)
+
+
+class TestSendQueue(PipelineTestCase):
+    """An item that cannot go out must never hold up one that can."""
+
+    def _approved(self, name: str, *, channel: str, score: float) -> int:
+        job = self._seed_job(company_name=name, external_id=name)
+        self.pipeline.db.update_job_score(int(job.id), score, {})
+        return self.pipeline.db.upsert_application(
+            Application(
+                job_id=int(job.id),
+                company_id=job.company_id,
+                channel=channel,
+                status=ApplicationStatus.APPROVED,
+                recipient_email=f"jobs@{name}.test" if channel == "email" else "",
+                subject="Hello",
+                body="Body",
+            )
+        )
+
+    def _send(self, **kwargs):
+        ok = SimpleNamespace(
+            ok=True, dry_run=False, sent_at="2026-08-20T00:00:00+00:00", message_id="m", error=""
+        )
+        with (
+            mock.patch.object(self.pipeline.mailer, "send", return_value=ok) as sender,
+            mock.patch.object(self.pipeline.mailer, "pace"),
+            mock.patch("jobseeker.util.dns.address_deliverable", return_value=(True, "")),
+        ):
+            return self.pipeline.send(dry_run=False, **kwargs), sender
+
+    def test_portal_applications_do_not_take_email_slots(self):
+        for n in range(40):
+            self._approved(f"portal{n}", channel="portal", score=95)
+        for n in range(3):
+            self._approved(f"mail{n}", channel="email", score=70)
+        result, _ = self._send()
+        self.assertEqual(result.counts["sent"], 3)
+        self.assertEqual(result.counts["blocked"], 0)
+
+    def test_blocked_emails_do_not_take_slots_either(self):
+        for n in range(4):
+            self._approved(f"blocked{n}", channel="email", score=95)
+            self.pipeline.db.add_suppression(f"@blocked{n}.test")
+        for n in range(3):
+            self._approved(f"mail{n}", channel="email", score=70)
+        result, _ = self._send(limit=2)
+        self.assertEqual(result.counts["sent"], 2)
+        self.assertEqual(result.counts["blocked"], 4)
+
+    def test_the_daily_cap_still_holds(self):
+        self.settings.daily_send_cap = 2
+        for n in range(5):
+            self._approved(f"mail{n}", channel="email", score=70)
+        _, sender = self._send(limit=50)
+        self.assertEqual(sender.call_count, 2)
 
 
 class TestFollowups(PipelineTestCase):

@@ -1,33 +1,39 @@
 """The engine. Every stage of the funnel, in one place.
 
-    discover  ->  score  ->  draft  ->  approve  ->  send  ->  follow up  ->  sync replies
+    discover -> score -> draft -> approve -> apply or send -> follow up -> sync replies
 
 Each stage is independent and idempotent: running it twice does not duplicate
 work, and a stage can be run on its own from the CLI, the API or a cron job.
-Approval sits deliberately between drafting and sending, because an automated
-system that can email strangers in your name without a human ever looking is a
-system that will eventually embarrass you.
+Approval sits deliberately between drafting and sending. It is a person's click
+unless they set a score above which the engine may approve for them, and even
+then nothing leaves while SEND_ENABLED is off or autopilot is paused.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import autopilot as autopilot_module
 from . import sources as source_pkg
+from .apply.sites import form_url
+from .apply.stage import ApplyStage, midnight, stuck_before
 from .config import Settings
-from .db import Database
+from .db import EVERY, Database
 from .documents import build_cover_letter, build_cv
 from .enrich import find_contacts
-from .llm import get_writer
+from .llm import get_writer, provider
 from .models import (
     Application,
     ApplicationStatus,
     Channel,
     Company,
     Event,
+    FormState,
     Job,
     JobStatus,
     utcnow,
@@ -68,8 +74,14 @@ class Pipeline:
         self.settings = settings or Settings.load()
         self.persona = Persona.load(self.settings.profile_path)
         self.db = Database(self.settings.db_path)
+        provider.set_ledger(self.db)
         self.mailer = Mailer(sender_name=self.persona.name)
         self.followups = FollowupPlanner(self.db, self.persona)
+
+    @property
+    def autopilot(self) -> autopilot_module.Autopilot:
+        """Read fresh each time, so a pause takes effect in the middle of a run."""
+        return autopilot_module.load(self.db, self.settings)
 
     # ------------------------------------------------------------- discover
 
@@ -168,16 +180,20 @@ class Pipeline:
         """Score everything that has not been scored, or everything if asked."""
         result = StageResult("score")
         statuses = None if rescore else JobStatus.NEW
-        jobs = self.db.list_jobs(status=statuses, limit=5000, order="id ASC")
+        # One at a time, so any number of long postings fits in memory.
+        ids = self.db.job_ids(statuses)
         shortlisted = blocked = 0
-        for job in jobs:
+        for job_id in ids:
+            job = self.db.get_job(job_id)
+            if not job:
+                continue
             score = self.score_one(job)
             if score == 0:
                 blocked += 1
             elif score >= self.settings.min_score_to_draft:
                 shortlisted += 1
         result.counts = {
-            "scored": len(jobs),
+            "scored": len(ids),
             "shortlisted": shortlisted,
             "blocked": blocked,
         }
@@ -211,8 +227,8 @@ class Pipeline:
         )
         cv_path = self._cv_for(job)
 
-        # An ATS application still needs a human to press submit on the portal,
-        # so the channel is recorded rather than assumed to be email.
+        # Without an address to write to, the application goes through the
+        # company's form, so the channel is recorded rather than assumed.
         channel = Channel.EMAIL if contact else Channel.PORTAL
         application = Application(
             job_id=int(job.id or 0),
@@ -268,19 +284,15 @@ class Pipeline:
     def draft(self, limit: int = 10, min_score: float | None = None) -> StageResult:
         result = StageResult("draft")
         threshold = min_score if min_score is not None else self.settings.min_score_to_draft
-        pool = [
-            job
-            for job in self.db.list_jobs(min_score=threshold, limit=limit * 8)
-            if job.status in {JobStatus.SCORED, JobStatus.SHORTLISTED}
-            and not self.db.get_application_for_job(int(job.id or 0))
-        ]
+        pool = self.db.undrafted_jobs(threshold, limit * 8)
+        forms = self.autopilot.apply_online
 
-        # A job with a contact is one the engine can carry all the way. A portal
-        # job needs a person no matter how well it scores, so when slots are
-        # limited the reachable ones go first. Score still orders within each
+        # A job with a contact, or with a form JobSeeker can fill in, is one the
+        # engine can carry all the way. Anything else needs a person no matter how
+        # well it scores, so when slots are limited the reachable ones go first. Score still orders within each
         # group, so this changes what gets done first, not what counts as good.
         def priority(job: Job) -> tuple[int, float]:
-            reachable = bool(
+            reachable = (forms and bool(form_url(job.apply_url or job.url))) or bool(
                 job.company_id and self.db.best_contact_for_company(int(job.company_id))
             )
             return (1 if reachable else 0, job.score)
@@ -324,8 +336,14 @@ class Pipeline:
                     f"application {app_id} is '{application.status}', only drafts can be approved"
                 )
                 continue
-            self.db.set_application_status(int(app_id), ApplicationStatus.APPROVED)
-            approved += 1
+            if application.pressed_at or application.sent_at:
+                result.messages.append(
+                    f"application {app_id} may already have reached the company"
+                )
+                continue
+            approved += self.db.move_application(
+                int(app_id), (application.status, application.form_state), ApplicationStatus.APPROVED
+            )
         result.counts = {"approved": approved}
         return result
 
@@ -338,17 +356,17 @@ class Pipeline:
         so the automatic path is always more conservative than the manual one.
         """
         result = StageResult("auto_approve")
-        threshold = env.get_int("AUTO_APPROVE_SCORE", 0)
+        threshold = self.autopilot.auto_approve_score
         if not threshold:
             result.messages.append(
-                "AUTO_APPROVE_SCORE is not set, so every application still waits for you."
+                "Automatic approval is off, so every application still waits for you."
             )
             result.counts = {"approved": 0}
             return result
 
         approved = 0
         skipped = 0
-        for application in self.db.list_applications(status=ApplicationStatus.DRAFT, limit=200):
+        for application in self.db.list_applications(status=ApplicationStatus.DRAFT, limit=EVERY):
             job = self.db.get_job(application.job_id)
             if not job or job.score < threshold:
                 skipped += 1
@@ -360,7 +378,11 @@ class Pipeline:
                     f"{job.company_name}: held back because the draft needs a look ({application.notes})"
                 )
                 continue
-            self.db.set_application_status(int(application.id or 0), ApplicationStatus.APPROVED)
+            if not self.db.move_application(
+                int(application.id or 0), (ApplicationStatus.DRAFT, application.form_state),
+                ApplicationStatus.APPROVED,
+            ):
+                continue
             self.db.log_event(
                 Event(
                     type="auto_approved",
@@ -393,7 +415,8 @@ class Pipeline:
         if job.score < self.settings.min_score_to_send:
             return f"score {job.score} is below the send threshold {self.settings.min_score_to_send}"
         if application.company_id and self.db.has_contacted_company(
-            int(application.company_id), self.settings.per_company_cooldown_days
+            int(application.company_id), self.settings.per_company_cooldown_days,
+            besides=int(application.id or 0),
         ):
             return (
                 f"this company was contacted within the last "
@@ -417,32 +440,47 @@ class Pipeline:
     def send(self, limit: int | None = None, *, dry_run: bool = True) -> StageResult:
         """Send approved applications, newest and highest scoring first."""
         result = StageResult("send")
-        cap = limit or self.settings.daily_send_cap
+        rules = self.autopilot
+        cap = limit or rules.daily_limit
+        if rules.paused and not dry_run:
+            result.messages.append("autopilot is paused")
+            result.counts = {"sent": 0, "blocked": 0, "skipped": 0}
+            return result
 
-        midnight = datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ).isoformat(timespec="seconds")
-        already_sent_today = self.db.sent_count_since(midnight)
-        remaining = max(0, self.settings.daily_send_cap - already_sent_today)
+        self.db.recover_stuck(stuck_before())
+        # Without the master switch the mailer only pretends, so nothing is claimed.
+        live = not dry_run and self.mailer.send_enabled()
+        already_sent_today = self.db.used_since(midnight())
+        remaining = max(0, rules.daily_limit - already_sent_today)
         if remaining == 0 and not dry_run:
             result.messages.append(
-                f"daily cap reached: {already_sent_today} of {self.settings.daily_send_cap} sent today"
+                f"daily cap reached: {already_sent_today} of {rules.daily_limit} sent today"
             )
             result.counts = {"sent": 0, "blocked": 0, "skipped": 0}
             return result
 
-        approved = self.db.list_applications(status=ApplicationStatus.APPROVED, limit=cap * 3)
+        # Only email applications belong here. Portal ones used to be fetched too,
+        # and because a blocked item keeps its status, a dozen of them filled
+        # every slot, every day, and nothing was ever sent.
+        approved = self.db.list_applications(
+            status=ApplicationStatus.APPROVED, channel=Channel.EMAIL, limit=EVERY
+        )
         queue: list[tuple[Application, Job]] = []
         for application in approved:
             job = self.db.get_job(application.job_id)
-            if not job:
+            if not job or application.form_state:
                 continue
             queue.append((application, job))
         queue.sort(key=lambda pair: pair[1].score, reverse=True)
-        queue = queue[: min(cap, remaining if not dry_run else cap)]
+        slots = cap if dry_run else min(cap, remaining)
 
-        sent = blocked = failed = 0
-        for index, (application, job) in enumerate(queue):
+        sent = blocked = failed = attempted = 0
+        for application, job in queue:
+            if attempted >= slots:
+                break
+            if live and self.autopilot.paused:
+                result.messages.append("autopilot is paused, so the rest are waiting")
+                break
             reason = self._send_guardrails(application, job)
             if reason:
                 blocked += 1
@@ -464,6 +502,12 @@ class Pipeline:
                 )
                 continue
 
+            if live and not self.db.claim_application(
+                int(application.id or 0), midnight(), self.autopilot.daily_limit,
+                self.settings.per_company_cooldown_days,
+            ):
+                continue    # another run has it, or the limit was reached
+            attempted += 1
             outcome = self.mailer.send(
                 to=application.recipient_email,
                 subject=sanitise(application.subject),
@@ -471,7 +515,7 @@ class Pipeline:
                 attachments=[
                     p for p in (application.cover_letter_path, application.cv_path) if p
                 ],
-                dry_run=dry_run,
+                dry_run=not live,
             )
 
             if outcome.ok and not outcome.dry_run:
@@ -480,6 +524,7 @@ class Pipeline:
                     ApplicationStatus.SENT,
                     sent_at=outcome.sent_at,
                     message_id=outcome.message_id,
+                    form_state=FormState.READY,
                 )
                 self.db.set_job_status(int(job.id or 0), JobStatus.APPLIED)
                 self.followups.schedule_for(int(application.id or 0), outcome.sent_at)
@@ -487,11 +532,20 @@ class Pipeline:
                 status = "sent"
             elif outcome.ok:
                 status = "dry_run"
+            elif outcome.unclear:
+                self.db.set_application_status(
+                    int(application.id or 0), ApplicationStatus.APPROVED,
+                    form_state=FormState.UNCLEAR, form_note=outcome.error,
+                )
+                failed += 1
+                status = "unclear"
             else:
                 self.db.set_application_status(
                     int(application.id or 0),
                     ApplicationStatus.FAILED,
                     notes=outcome.error,
+                    form_state=FormState.READY,
+                    pressed_at="",
                 )
                 failed += 1
                 status = "failed"
@@ -517,7 +571,7 @@ class Pipeline:
             )
 
             if not dry_run and outcome.ok:
-                self.mailer.pace(index, len(queue))
+                self.mailer.pace(attempted - 1, min(slots, len(queue)))
 
         result.counts = {
             "queued": len(queue),
@@ -528,15 +582,38 @@ class Pipeline:
         }
         return result
 
+    # ---------------------------------------------------------------- apply
+
+    @property
+    def forms(self) -> ApplyStage:
+        return ApplyStage(self)
+
+    def apply(self, limit: int | None = None, *, dry_run: bool = True) -> StageResult:
+        """Submit approved applications through companies' own forms."""
+        return self.forms.run(limit, dry_run=dry_run)
+
     # ------------------------------------------------------------ follow up
 
     def run_followups(self, limit: int = 10, *, dry_run: bool = True) -> StageResult:
         result = StageResult("followup")
+        if not dry_run and self.autopilot.paused:
+            result.messages.append("autopilot is paused")
+            result.counts = {"due": 0, "sent": 0, "failed": 0}
+            return result
+        live = not dry_run and self.mailer.send_enabled()
         due = self.followups.due(limit=limit)
         sent = failed = 0
 
         for index, entry in enumerate(due):
+            if live and self.autopilot.paused:
+                result.messages.append("autopilot is paused, so the rest are waiting")
+                break
             application: Application = entry["application"]
+            if self.db.is_suppressed(application.recipient_email):
+                self.followups.cancel_for(int(application.id or 0), "they asked not to be written to")
+                continue
+            if live and not self.db.claim_followup(entry["followup_id"]):
+                continue
             job: Job = entry["job"]
             message = self.followups.compose(job, application, entry["sequence_no"])
 
@@ -546,7 +623,7 @@ class Pipeline:
                 body=message.body,
                 in_reply_to=application.message_id,
                 references=application.thread_refs or application.message_id,
-                dry_run=dry_run,
+                dry_run=not live,
             )
             if outcome.ok and not outcome.dry_run:
                 self.db.mark_followup_sent(entry["followup_id"], outcome.message_id)
@@ -555,6 +632,11 @@ class Pipeline:
             elif outcome.ok:
                 status = "dry_run"
             else:
+                # One that may have gone out is left alone. A nudge is not worth
+                # sending twice.
+                self.db.release_followup(
+                    entry["followup_id"], "unclear" if outcome.unclear else "pending"
+                )
                 failed += 1
                 status = "failed"
 
@@ -599,20 +681,25 @@ class Pipeline:
         for message in messages:
             if not message.from_addr or message.from_addr == own_address:
                 continue
-            classification = classify_reply(
-                message.subject, message.body, use_llm=use_llm, sender=message.from_addr
-            )
-
             application = reader.match_application(self.db, message)
-            if not application and classification == "bounce":
+            if not application and classify_reply(
+                message.subject, message.body, use_llm=False, sender=message.from_addr
+            ) == "bounce":
                 from .outreach.inbox import bounced_address
 
                 failed = bounced_address(message.body, own_address)
                 if failed:
                     application = self.db.find_application_by_recipient(failed)
 
-            if not application:
+            if not application or self.db.reply_seen(
+                message.key, application.id, message.subject, message.snippet
+            ):
                 continue
+            # Only now may AI see it. Everything else in the inbox is private and
+            # has nothing to do with a job.
+            classification = classify_reply(
+                message.subject, message.body, use_llm=use_llm, sender=message.from_addr
+            )
             matched += 1
             counts[classification] = counts.get(classification, 0) + 1
 
@@ -623,7 +710,8 @@ class Pipeline:
                     subject=message.subject,
                     snippet=message.snippet,
                     classification=classification,
-                    uid=f"{message.uid}:{message.from_addr}",
+                    uid=message.key,
+                    message_id=message.message_id,
                 )
             )
 
@@ -635,6 +723,14 @@ class Pipeline:
                 log.warn(
                     f"{application.recipient_email} bounced, marked failed and suppressed"
                 )
+
+            if application.form_state == FormState.UNCLEAR and classification != "bounce":
+                # They wrote back, so the form did arrive after all.
+                self.db.set_application_status(
+                    int(application.id or 0), ApplicationStatus.SENT,
+                    sent_at=utcnow(), form_state=FormState.SUBMITTED, form_note="",
+                )
+                self.db.set_job_status(application.job_id, JobStatus.APPLIED)
 
             new_status = STATUS_FOR_CLASSIFICATION.get(classification)
             if new_status and application.status not in {
@@ -655,7 +751,12 @@ class Pipeline:
     def respond(self, limit: int = 10, *, dry_run: bool = True) -> StageResult:
         """Draft, and optionally send, answers to the people who replied."""
         result = StageResult("respond")
+        self.db.recover_stuck(stuck_before())
         pending = self.db.replies_awaiting_response(limit=limit)
+        live = not dry_run and self.mailer.send_enabled()
+        if live and self.autopilot.paused:
+            result.messages.append("autopilot is paused, so answers are only drafted")
+            live = False
 
         drafted = sent = held = 0
         for reply in pending:
@@ -667,9 +768,10 @@ class Pipeline:
             job = self.db.get_job(application.job_id) if application else None
 
             draft = draft_reply(self.persona, reply, job, application)
-            self.db.save_reply_draft(
+            if not self.db.save_reply_draft(
                 int(reply.id or 0), draft.subject, draft.body, draft.generator
-            )
+            ):
+                continue    # answered from the dashboard while this was written
             drafted += 1
 
             allowed, why = auto_send_allowed(draft)
@@ -684,13 +786,17 @@ class Pipeline:
                 )
                 continue
 
+            if live and (
+                self.autopilot.paused or not self.db.claim_reply(int(reply.id or 0), draft.body)
+            ):
+                continue
             outcome = self.mailer.send(
                 to=reply.from_addr,
                 subject=draft.subject,
                 body=draft.body,
                 in_reply_to=reply.message_id or (application.message_id if application else ""),
                 references=application.thread_refs if application else "",
-                dry_run=dry_run,
+                dry_run=not live,
             )
             if outcome.ok and not outcome.dry_run:
                 self.db.mark_reply_responded(int(reply.id or 0))
@@ -699,6 +805,7 @@ class Pipeline:
             elif outcome.ok:
                 status = "dry_run"
             else:
+                self.db.release_reply(int(reply.id or 0), "unclear" if outcome.unclear else "draft")
                 status = "failed"
                 result.messages.append(f"{reply.from_addr}: {outcome.error}")
 
@@ -736,7 +843,14 @@ class Pipeline:
             return result
 
         stats = self.stats()
-        needs_you = []
+        questions = self.forms.questions()
+        needs_you = [f"{len(questions)} form questions to answer"] if questions else []
+        for row in self.db.query(
+            "SELECT j.title, j.company_name, a.form_note FROM applications a "
+            "JOIN jobs j ON j.id = a.job_id WHERE a.status = 'approved' "
+            "AND a.form_state IN ('needs_you', 'unclear') ORDER BY j.score DESC LIMIT 5"
+        ):
+            needs_you.append(f"{row['title']} at {row['company_name']}: {row['form_note']}")
         for application in self.db.list_applications(status=ApplicationStatus.DRAFT, limit=8):
             job = self.db.get_job(application.job_id)
             if job:
@@ -922,32 +1036,61 @@ class Pipeline:
     # ---------------------------------------------------------------- daily
 
     def run_daily(self, *, dry_run: bool = True) -> list[StageResult]:
-        """One full cycle, safe to run from cron.
+        """One full cycle, safe to run on a schedule.
 
         In dry run nothing leaves the machine: it discovers, scores, drafts and
-        reads the inbox, and every send is simulated. With `dry_run=False` it
-        becomes the autonomous loop: apply, chase, answer, and report back.
+        reads the inbox, checks forms for questions, and every send is simulated.
+        With `dry_run=False` it becomes the autonomous loop: apply, chase,
+        answer, and report back.
         """
-        discovered = self.discover()
-        scored = self.score_all()
-        drafted = self.draft(limit=self.settings.daily_send_cap)
-        replies = self.sync_replies()
-        approved = self.auto_approve()
+        stages: list[StageResult] = []
 
-        stages = [discovered, scored, drafted, replies, approved]
-        stages.append(self.send(dry_run=dry_run))
-        stages.append(self.run_followups(dry_run=dry_run))
-        stages.append(self.respond(dry_run=dry_run))
+        def step(name: str, work: Callable[[], StageResult]) -> StageResult:
+            # One broken step must not cost the rest of the day.
+            try:
+                outcome = work()
+            except Exception as exc:  # noqa: BLE001 - reported in the digest
+                log.error(f"{name} failed: {type(exc).__name__}: {exc}")
+                outcome = StageResult(name, messages=[f"{name} failed: {exc}"])
+            stages.append(outcome)
+            return outcome
 
-        stages.append(
-            self.send_digest(
+        live = not dry_run and not self.autopilot.paused
+        if not dry_run and not live:
+            log.warn("autopilot is paused, so this is a practice run")
+
+        started = utcnow()
+        discovered = step("discover", self.discover)
+        scored = step("score", self.score_all)
+        drafted = step("draft", lambda: self.draft(limit=self.autopilot.daily_limit))
+        step("replies", self.sync_replies)
+        step("auto_approve", self.auto_approve)
+        # Forms before email: they answer a role somebody is actually hiring for,
+        # and both share the daily limit.
+        if self.autopilot.apply_online:
+            step("apply", lambda: self.apply(dry_run=not live))
+        step("send", lambda: self.send(dry_run=not live))
+        step("followup", lambda: self.run_followups(dry_run=not live))
+        step("respond", lambda: self.respond(dry_run=not live))
+
+        self.db.set_setting("last_daily", json.dumps({
+            "at": utcnow(),
+            "live": live,
+            "found": discovered.counts.get("new", 0),
+            "fits": scored.counts.get("shortlisted", 0),
+            "written": drafted.counts.get("drafted", 0),
+            "applied": self.db.sent_count_since(started),
+        }))
+        step(
+            "digest",
+            lambda: self.send_digest(
                 extra={
                     "discovered": discovered.counts.get("new", 0),
                     "drafted": drafted.counts.get("drafted", 0),
                     "problems": [m for stage in stages for m in stage.messages][:5],
                 },
                 dry_run=dry_run,
-            )
+            ),
         )
         return stages
 
@@ -958,11 +1101,8 @@ class Pipeline:
         funnel["sends_by_day"] = self.db.sends_by_day(30)
         funnel["send_enabled"] = self.mailer.send_enabled()
         funnel["writer"] = get_writer(self.settings.writer).name
-        funnel["daily_cap"] = self.settings.daily_send_cap
-        midnight = datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ).isoformat(timespec="seconds")
-        funnel["sent_today"] = self.db.sent_count_since(midnight)
+        funnel["daily_cap"] = self.autopilot.daily_limit
+        funnel["sent_today"] = self.db.sent_count_since(midnight())
         funnel["next_followup"] = self.db.scalar(
             "SELECT MIN(due_at) FROM followups WHERE status = 'pending'"
         )

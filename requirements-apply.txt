@@ -1,0 +1,3 @@
+# Optional. Only needed for filling in application forms through Chrome.
+# The rest of JobSeeker runs on the Python standard library alone.
+playwright==1.66.1

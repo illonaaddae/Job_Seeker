@@ -1,0 +1,22 @@
+<!doctype html><title>Acme</title>
+<form id="f"><h4>Submit your application</h4><ul>
+<li><label><div class="application-label">Resume/CV <span class="required">✱</span></div><div class="application-field"><a>ATTACH RESUME/CV</a><input id="resume-upload-input" name="resume" type="file"></div></label></li>
+<li><label><div class="application-label">Full name <span class="required">✱</span></div><div class="application-field"><input name="name" required></div></label></li>
+<li><div class="application-label">Pronouns</div><ul><li><label><input type="checkbox" name="pronouns" value="A"> He/him</label></li><li><label><input type="checkbox" name="pronouns" value="B"> She/her</label></li></ul></li>
+<li><label><div class="application-label">Email <span class="required">✱</span></div><div class="application-field"><input type="email" name="email" required></div></label></li>
+<li><label><div class="application-label">Phone <span class="required">✱</span></div><div class="application-field"><input name="phone" required></div></label></li>
+<li><label><div class="application-label">Current location <span class="required">✱</span></div><div class="application-field"><input id="location-input" name="location" required><input id="selected-location" type="hidden" name="selectedLocation"><div class="dropdown-container"><div class="dropdown-results"></div></div></div></label></li>
+<li><label><div class="application-label">LinkedIn URL</div><input name="urls[LinkedIn]"></label></li>
+<li><div><div class="application-label"><div class="text">Are you authorized to work in the United States? <span class="required">✱</span></div></div><ul><li><label><input type="radio" name="c1" value="Yes" required><span>Yes</span></label></li><li><label><input type="radio" name="c1" value="No" required><span>No</span></label></li></ul></div></li>
+<li><div><div class="application-label">Where did you first hear about this job? <span class="required">✱</span></div><div class="application-field"><select name="c2" required><option value="">Select...</option><option>Glassdoor</option><option>Careers page</option></select></div></div></li>
+</ul>
+<h4>Optional survey</h4><div><div>What gender do you most closely identify as?</div><ul><li><label><input type="radio" name="g" value="F">Female</label></li><li><label><input type="radio" name="g" value="M">Male</label></li></ul></div>
+<label><input type="checkbox" name="consent[marketing]"> Keep my personal data for future opportunities</label>
+<div style="position:absolute;left:-9999px"><input name="website_url_2" hidden></div>
+<button id="btn-submit" type="button">Submit application</button></form>
+<script>
+const loc=document.getElementById('location-input'),res=document.querySelector('.dropdown-results');
+loc.addEventListener('input',()=>{document.getElementById('selected-location').value='';setTimeout(()=>{res.innerHTML='';for(const t of ['Your Citadel, Elsewhere','Your City, Some Region, Country'])if(loc.value){const d=document.createElement('div');d.textContent=t;d.onclick=()=>{loc.value=t;document.getElementById('selected-location').value=t;res.innerHTML=''};res.append(d)}},200)});
+document.getElementById('btn-submit').onclick=()=>{const f=document.getElementById('f');if(!f.reportValidity()||!document.getElementById('selected-location').value)return;
+ const d=Object.fromEntries([...new FormData(f)].map(([k,v])=>[k,v.name??v]));fetch('/submitted',{method:'POST',body:JSON.stringify(d)}).then(()=>{location.href=location.pathname.replace('/apply','/thanks')})};
+</script>
