@@ -25,7 +25,7 @@ export function Select({
   labelledBy,
   placeholder = "Choose one",
   className = "",
-  disabled = false,
+  busy = false,
 }: {
   value: string;
   options: Choice[];
@@ -36,7 +36,8 @@ export function Select({
   labelledBy?: string;
   placeholder?: string;
   className?: string;
-  disabled?: boolean;
+  /** Being saved. It keeps focus but does not open, so choices cannot overlap. */
+  busy?: boolean;
 }) {
   const base = useId();
   const button = useRef<HTMLButtonElement>(null);
@@ -48,7 +49,7 @@ export function Select({
   const last = options.length - 1;
 
   function show(at = Math.max(0, chosen)) {
-    if (disabled) return;
+    if (busy) return;
     setMark(at);
     setOpen(true);
   }
@@ -66,6 +67,7 @@ export function Select({
     if (!open || !popup || !anchor) return;
     const place = () => {
       const box = anchor.getBoundingClientRect();
+      if (box.bottom < 0 || box.top > window.innerHeight) return setOpen(false);
       const below = window.innerHeight - box.bottom - GAP - EDGE;
       const above = box.top - GAP - EDGE;
       const wanted = Math.min(TALLEST, popup.scrollHeight + 2);
@@ -171,8 +173,13 @@ export function Select({
         aria-activedescendant={open ? `${base}-${mark}` : undefined}
         aria-label={label}
         aria-labelledby={labelledBy}
-        disabled={disabled}
-        onClick={() => (open ? setOpen(false) : show())}
+        aria-disabled={busy || undefined}
+        onClick={(event) => {
+          // Safari does not focus a button that is clicked, and the keys need it.
+          event.currentTarget.focus();
+          if (open) setOpen(false);
+          else show();
+        }}
         onKeyDown={onKeyDown}
         onBlur={() => setOpen(false)}
       >
@@ -200,7 +207,9 @@ export function Select({
               role="option"
               aria-selected={index === chosen}
               data-marked={index === mark || undefined}
-              onPointerMove={() => index !== mark && setMark(index)}
+              onPointerMove={(event) =>
+                event.pointerType === "mouse" && index !== mark && setMark(index)
+              }
               onClick={() => choose(index)}
             >
               {option.label}

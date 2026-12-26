@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Collection, Iterable, Iterator
 
 from .models import (
     Application,
@@ -354,7 +355,7 @@ class Database:
     def upsert_job(self, job: Job) -> tuple[int, bool]:
         """Insert a job, or refresh a known one. Returns (job_id, was_new)."""
         existing = self.one(
-            "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
+            "SELECT id, status FROM jobs WHERE source = ? AND external_id = ?",
             (job.source, job.external_id),
         )
         if existing:
@@ -379,7 +380,8 @@ class Database:
                     job_id,
                 ),
             )
-            self._reopen(job_id)
+            if existing["status"] == "expired":
+                self._reopen(job_id)
             return job_id, False
         cur = self.conn.execute(
             "INSERT INTO jobs(company_id, company_name, source, external_id, title, url, location, "
@@ -409,21 +411,25 @@ class Database:
         )
         return int(cur.lastrowid or 0), True
 
-    def close_missing_jobs(self, source: str, company: str, listed: set[str]) -> int:
+    def close_missing_jobs(
+        self, source: str, company: str, listed: set[str], unread: Collection[str] = ()
+    ) -> int:
         """Retire what a company no longer lists. Returns how many jobs closed.
 
-        Applications that have not gone out are dropped with it. One that may
-        have reached the company is left for the applicant to settle.
+        `unread` names the boards that could not be read whole, whose jobs stay.
+        Applications that have not gone out are dropped with their job. One that
+        may have reached the company is left for the applicant to settle.
         """
-        gone = [
-            int(r["id"])
-            for r in self.query(
-                "SELECT id, external_id FROM jobs WHERE source = ? AND company_name = ? "
-                "AND status IN ('new', 'scored', 'shortlisted', 'drafted')", (source, company),
-            )
-            if r["external_id"] not in listed
-        ]
         with self.tx() as conn:
+            gone = [
+                int(r["id"])
+                for r in conn.execute(
+                    "SELECT id, external_id, url, apply_url FROM jobs WHERE source = ? AND company_name = ? "
+                    "AND status IN ('new', 'scored', 'shortlisted', 'drafted')", (source, company),
+                )
+                if r["external_id"] not in listed
+                and not set(re.split(r"[/?=&]", f"{r['url']}/{r['apply_url']}")) & set(unread)
+            ]
             for job_id in gone:
                 conn.execute("UPDATE jobs SET status = 'expired' WHERE id = ?", (job_id,))
                 conn.execute(
@@ -435,17 +441,24 @@ class Database:
         return len(gone)
 
     def _reopen(self, job_id: int) -> None:
-        """A closed posting is listed again, so what closing it undid comes back."""
-        self.conn.execute(
-            "UPDATE jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM applications WHERE job_id = jobs.id) "
-            "THEN 'drafted' ELSE 'new' END WHERE id = ? AND status = 'expired'", (job_id,),
-        )
-        # Back as a draft, so it needs a fresh yes.
-        self.conn.execute(
-            "UPDATE applications SET status = 'draft', form_note = '', updated_at = ? "
-            "WHERE job_id = ? AND status = 'withdrawn' AND form_note = ? AND pressed_at = ''",
-            (utcnow(), job_id, POSTING_CLOSED),
-        )
+        """A job closed above is listed again, so what closing it undid comes back.
+
+        One closed for another reason stays closed: its form was gone when it was
+        opened, or the applicant dropped it.
+        """
+        dropped = self.one("SELECT form_note FROM applications WHERE job_id = ? AND status = 'withdrawn'", (job_id,))
+        if dropped and dropped["form_note"] != POSTING_CLOSED:
+            return
+        with self.tx() as conn:
+            conn.execute(
+                "UPDATE jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM applications WHERE job_id = jobs.id) "
+                "THEN 'drafted' ELSE 'new' END WHERE id = ? AND status = 'expired'", (job_id,),
+            )
+            conn.execute(
+                "UPDATE applications SET status = 'draft', form_note = '', updated_at = ? "
+                "WHERE job_id = ? AND status = 'withdrawn' AND form_note = ? AND pressed_at = ''",
+                (utcnow(), job_id, POSTING_CLOSED),
+            )
 
     def job_ids(self, status: str | None = None) -> list[int]:
         where, params = self._job_filter(status, None, None, None)

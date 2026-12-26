@@ -33,11 +33,12 @@ def _to_job(board: str, raw: dict[str, Any], company_name: str) -> Job:
 
 
 @register("ashby")
-def fetch(board: str = "", boards: list[str] | None = None, **_: Any) -> list[Job]:
+def fetch(board: str = "", boards: list[str] | None = None, unread: set[str] | None = None, **_: Any) -> list[Job]:
     names = [b for b in ([board] if board else []) + list(boards or []) if b]
     if not names:
         raise SourceError("ashby source needs at least one job board name")
 
+    unread = set() if unread is None else unread
     jobs: list[Job] = []
     for name in names:
         try:
@@ -46,13 +47,17 @@ def fetch(board: str = "", boards: list[str] | None = None, **_: Any) -> list[Jo
             )
         except Exception as exc:  # noqa: BLE001
             log.warn(f"ashby board '{name}' failed: {exc}")
+            unread.add(name)
             continue
         company_name = payload.get("name", "") if isinstance(payload, dict) else ""
         postings = payload.get("jobs", []) if isinstance(payload, dict) else []
+        if not postings:
+            unread.add(name)
         for raw in postings:
             try:
                 jobs.append(_to_job(name, raw, company_name))
             except Exception as exc:  # noqa: BLE001
                 log.warn(f"ashby job parse failed on '{name}': {exc}")
+                unread.add(name)
         log.dim(f"ashby:{name} returned {len(postings)} postings")
     return jobs

@@ -150,6 +150,7 @@ class TestClosedJobs(PipelineTestCase):
             "going": dict(status="approved", form_state="submitting", pressed_at=now),
             "unsure": dict(status="approved", form_state="unclear", pressed_at=now),
             "pressed": dict(status="failed", pressed_at=now),
+            "unsure, no time kept": dict(status="approved", form_state="unclear"),
             "talking": dict(status="interview", sent_at=now),
         }
         self._discover(("Acme", "open"), *(("Acme", ref) for ref in cases))
@@ -159,7 +160,7 @@ class TestClosedJobs(PipelineTestCase):
         self._discover(("Acme", "open"))
         self.assertEqual({ref: self._state(ref)[1] for ref in cases}, before)
 
-    def test_a_job_listed_again_comes_back_needing_a_fresh_yes(self):
+    def test_a_job_listed_again_comes_back_as_a_draft(self):
         self._discover(("Acme", "a1"), ("Acme", "a2"), ("Acme", "a3"))
         self._apply("a1", "approved")
         self._discover(("Acme", "a3"))
@@ -167,6 +168,32 @@ class TestClosedJobs(PipelineTestCase):
         self.assertEqual(self._state("a1"), ("drafted", "draft"))
         self.assertEqual(self._state("a2"), ("new", None))
         self.assertEqual(self.pipeline.db.one("SELECT form_note FROM applications")["form_note"], "")
+
+    def test_a_board_that_was_not_read_whole_keeps_its_jobs(self):
+        """Two boards can carry one company's name, and only one may have failed."""
+        def boards(*jobs, bad=()):
+            def fetch(unread, **_):
+                unread.update(bad)
+                return [
+                    Job(title=ref, company_name="Acme", source="greenhouse", external_id=ref, url=url)
+                    for ref, url in jobs
+                ]
+            return fetch
+        us = ("u1", "https://boards.greenhouse.io/acme/jobs/1")
+        eu = ("e1", "https://boards.greenhouse.io/acme-eu/jobs/2")
+        self._discover(fetch=boards(us, eu))
+        self._discover(fetch=boards(us, bad=["acme-eu"]))
+        self.assertEqual(self._state("e1"), ("new", None))
+        self._discover(fetch=boards(us, bad=["other"]))
+        self.assertEqual(self._state("e1"), ("expired", None))
+
+    def test_a_form_that_was_gone_is_not_reopened_by_a_stale_listing(self):
+        self._discover(("Acme", "a1"))
+        self._apply("a1", "withdrawn", form_note="the posting has been taken down")
+        with self.pipeline.db.tx() as conn:
+            conn.execute("UPDATE jobs SET status = 'expired'")
+        self._discover(("Acme", "a1"))
+        self.assertEqual(self._state("a1"), ("expired", "withdrawn"))
 
     def test_one_the_applicant_withdrew_stays_withdrawn(self):
         self._discover(("Acme", "a1"), ("Acme", "a2"))

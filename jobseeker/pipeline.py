@@ -99,6 +99,7 @@ class Pipeline:
         keywords = keywords or self.persona.targeting.get("roles", [])[:6]
 
         collected: list[Job] = []
+        unread: dict[str, set[str]] = {}
         for name in names:
             try:
                 fetch = get_source(name)
@@ -107,6 +108,8 @@ class Pipeline:
                 continue
 
             kwargs: dict[str, Any] = dict(extra or {})
+            if name in HOSTS:
+                kwargs["unread"] = unread.setdefault(name, set())
             if name in {"greenhouse", "ashby"}:
                 kwargs.setdefault("boards", boards.get(name, []))
             elif name == "lever":
@@ -136,14 +139,15 @@ class Pipeline:
             _, was_new = self.db.upsert_job(job)
             new_count += int(was_new)
 
-        # These three list everything a company has open. A company that came back
-        # empty, or not at all, may only be having a bad day, so it is left alone.
+        # These three list everything a company has open. A board that came back
+        # empty, in part or not at all may only be having a bad day, so its jobs stay.
         listed: dict[tuple[str, str], set[str]] = {}
         for job in collected:
             if job.source in HOSTS and job.company_name:
                 listed.setdefault((job.source, job.company_name), set()).add(job.external_id)
         result.counts["closed"] = sum(
-            self.db.close_missing_jobs(source, company, ids) for (source, company), ids in listed.items()
+            self.db.close_missing_jobs(source, company, ids, unread.get(source, set()))
+            for (source, company), ids in listed.items()
         )
 
         result.counts["fetched"] = len(collected)

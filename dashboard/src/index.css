@@ -480,6 +480,12 @@
     background: var(--tint);
     box-shadow: inset 0 0 0 2px var(--brand);
   }
+  @media (forced-colors: active) {
+    .options li[data-marked] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
   .field::placeholder {
     color: var(--soft);
   }

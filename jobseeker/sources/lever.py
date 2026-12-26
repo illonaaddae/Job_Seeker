@@ -39,23 +39,28 @@ def _to_job(company: str, raw: dict[str, Any]) -> Job:
 
 
 @register("lever")
-def fetch(company: str = "", companies: list[str] | None = None, **_: Any) -> list[Job]:
+def fetch(company: str = "", companies: list[str] | None = None, unread: set[str] | None = None, **_: Any) -> list[Job]:
     handles = [c for c in ([company] if company else []) + list(companies or []) if c]
     if not handles:
         raise SourceError("lever source needs at least one company handle")
 
+    unread = set() if unread is None else unread
     jobs: list[Job] = []
     for handle in handles:
         try:
             payload = http.get_json(API.format(company=handle), params={"mode": "json"})
         except Exception as exc:  # noqa: BLE001
             log.warn(f"lever board '{handle}' failed: {exc}")
+            unread.add(handle)
             continue
         postings = payload if isinstance(payload, list) else []
+        if not postings:
+            unread.add(handle)
         for raw in postings:
             try:
                 jobs.append(_to_job(handle, raw))
             except Exception as exc:  # noqa: BLE001
                 log.warn(f"lever job parse failed on '{handle}': {exc}")
+                unread.add(handle)
         log.dim(f"lever:{handle} returned {len(postings)} postings")
     return jobs

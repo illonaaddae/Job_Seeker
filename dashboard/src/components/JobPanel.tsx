@@ -202,6 +202,7 @@ export function JobPanel({
                 className="max-w-64"
                 value={application.status}
                 labelledBy="update-label"
+                busy={Boolean(busy)}
                 options={["sent", ...LATER].map((status) => ({
                   value: status,
                   label: STATUS_LABEL(status),

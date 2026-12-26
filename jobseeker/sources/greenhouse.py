@@ -41,24 +41,32 @@ def _to_job(board_token: str, raw: dict[str, Any]) -> Job:
 
 
 @register("greenhouse")
-def fetch(board: str = "", boards: list[str] | None = None, **_: Any) -> list[Job]:
-    """Pull every open posting from one or more Greenhouse boards."""
+def fetch(board: str = "", boards: list[str] | None = None, unread: set[str] | None = None, **_: Any) -> list[Job]:
+    """Pull every open posting from one or more Greenhouse boards.
+
+    `unread` collects the boards that did not come back whole.
+    """
     tokens = [t for t in ([board] if board else []) + list(boards or []) if t]
     if not tokens:
         raise SourceError("greenhouse source needs at least one board token")
 
+    unread = set() if unread is None else unread
     jobs: list[Job] = []
     for token in tokens:
         try:
             payload = http.get_json(API.format(token=token), params={"content": "true"})
         except Exception as exc:  # noqa: BLE001 - one bad board must not stop the run
             log.warn(f"greenhouse board '{token}' failed: {exc}")
+            unread.add(token)
             continue
         board_jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
+        if not board_jobs:
+            unread.add(token)
         for raw in board_jobs:
             try:
                 jobs.append(_to_job(token, raw))
             except Exception as exc:  # noqa: BLE001
                 log.warn(f"greenhouse job parse failed on board '{token}': {exc}")
+                unread.add(token)
         log.dim(f"greenhouse:{token} returned {len(board_jobs)} postings")
     return jobs

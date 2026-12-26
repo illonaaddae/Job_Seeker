@@ -21,7 +21,7 @@ Python · React + TypeScript dashboard · SQLite · runs on your own computer
                per signal    CV + email  rule         or an email         it stops      updates
 ```
 
-Greenhouse, Lever and Ashby list everything a company has open, so a job that drops off the list is closed, along with any application for it that has not gone out. If the job comes back, so does the application, as a draft that needs your yes again.
+Greenhouse, Lever and Ashby list everything a company has open, so a job that drops off the list is closed, along with any application for it that has not gone out. If the job comes back, so does the application, as a draft that has to be approved again.
 
 One command runs a stage. The dashboard runs the same stages behind a button, on the same guardrails.
 

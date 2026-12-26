@@ -229,7 +229,7 @@ class ApplyBrowser:
     ) -> Outcome:
         response = page.goto(target, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)
         if response and response.status in (404, 410):
-            return Outcome("closed", "the company has taken this job down")
+            return Outcome("closed", "the posting has been taken down")
         try:
             page.wait_for_selector("input[type=file], input[type=email]", state="attached", timeout=15_000)
         except Exception:  # noqa: BLE001 - no form is an answer, not a crash
