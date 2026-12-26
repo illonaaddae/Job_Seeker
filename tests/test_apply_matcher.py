@@ -167,8 +167,9 @@ class TestReuse(MatcherTestCase):
         ):
             with self.subTest(label):
                 self.assertFalse(reusable(label, "checkbox", options=[caption]))
-        whole = "I am at least 18 years old"
-        self.assertTrue(reusable(whole, "checkbox", options=[whole]))
+        for whole in ("I confirm the above is correct", "I agree to the terms and conditions", "I am over 18"):
+            self.assertFalse(reusable(whole, "checkbox", options=[whole]))
+        self.assertTrue(reusable("Languages", "checkboxes", options=["English", "French"]))
         self.assertFalse(reusable("", "radio", options=["Yes", "No"]))
 
     def test_two_bare_i_agree_boxes_go_to_a_person(self):

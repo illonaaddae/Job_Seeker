@@ -111,8 +111,7 @@ def depends_on_another(label: str) -> bool:
     return bool(_FOLLOW_UP.search(_norm(label)))
 
 
-# A box that only says "I agree" could be agreeing to anything. Same list as in
-# form.js, which puts the statement above it in the label when it can find one.
+# A question made only of these could be about anything. Same list as in form.js.
 _VAGUE_WORDS = frozenset(
     "please i we you yes no ok okay do have has am and or the to a an of all it this that these those above below "
     "following read understood understand agree agreed accept accepted confirm confirmed certify consent acknowledge acknowledged "
@@ -126,7 +125,9 @@ def is_vague(text: str) -> bool:
 
 def belongs_here(label: str, kind: str, options: list[str]) -> bool:
     """Whether an answer means nothing outside the form it was given for."""
-    if kind in {"checkbox", "checkboxes"} and len(options) <= 1 and is_vague(" ".join(options) or label):
+    # Ticking a box agrees to something. "I confirm the above is correct" reads the
+    # same everywhere and covers something else each time, so it is always asked.
+    if kind in {"checkbox", "checkboxes"} and len(options) <= 1:
         return True
     return depends_on_another(label) or is_vague(label)
 

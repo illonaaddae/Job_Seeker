@@ -54,11 +54,11 @@
     return false;
   };
 
-  /* "I agree" says nothing without the statement it stands under. */
+  /* "I agree" and "the above is correct" say nothing without the statement they stand under. */
   const VAGUE = new Set(("please i we you yes no ok okay do have has am and or the to a an of all it this that these those above below " +
     "following read understood understand agree agreed accept accepted confirm confirmed certify consent acknowledge acknowledged " +
     "declare statement statements terms true checked on").split(" "));
-  const vague = (s) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every((word) => VAGUE.has(word));
+  const vague = (s) => /\b(above|below|following)\b/i.test(s) || s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every((word) => VAGUE.has(word));
 
   let next = 0;
   const tag = (el) => {

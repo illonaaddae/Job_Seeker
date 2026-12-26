@@ -855,7 +855,11 @@ class Database:
         return cur.rowcount == 1
 
     def release_followup(self, followup_id: int, status: str = "pending") -> None:
-        self.conn.execute("UPDATE followups SET status = ? WHERE id = ?", (status, followup_id))
+        # An unclear one may have arrived, so the next has to keep its distance.
+        self.conn.execute(
+            "UPDATE followups SET status = ?, sent_at = ? WHERE id = ?",
+            (status, utcnow() if status == "unclear" else "", followup_id),
+        )
 
     def mark_followup_sent(self, followup_id: int, message_id: str) -> None:
         self.conn.execute(

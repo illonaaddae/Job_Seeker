@@ -229,6 +229,17 @@ class TestNeverTwice(StageTestCase):
             ApplyStage(self.pipeline, lambda b=browser: b).finish(app_id)
             self.assertEqual((browser.opened, self.app(app_id).status), ([], status))
 
+    def test_one_pressed_before_is_only_opened_again_after_a_clear_yes(self):
+        app_id = self.add()
+        self.pipeline.db.conn.execute(
+            "UPDATE applications SET pressed_at='2026-01-01', form_state='needs_you' WHERE id=?", (app_id,))
+        browser = FakeBrowser(always("submitted"))
+        stage = ApplyStage(self.pipeline, lambda: browser)
+        self.assertTrue(stage.finish(app_id).messages)
+        self.assertEqual(browser.opened, [])
+        stage.finish(app_id, not_received=True)
+        self.assertEqual(self.app(app_id).status, "sent")
+
     def test_a_confirmation_counts_even_if_the_row_changed_after_the_press(self):
         app_id = self.add()
 
@@ -606,8 +617,11 @@ class TestEmails(StageTestCase):
 
     def test_two_late_follow_ups_do_not_go_out_together(self):
         self.chase(steps=(1, 2))
-        for _ in range(2):
-            self.pipeline.run_followups(dry_run=False)
+        good = self.mail.return_value
+        self.mail.return_value = SendResult(ok=False, recipient="x", error="lost", unclear=True)
+        self.pipeline.run_followups(dry_run=False)
+        self.mail.return_value = good
+        self.pipeline.run_followups(dry_run=False)
         self.assertEqual(self.mail.call_count, 1)
         self.pipeline.db.conn.execute("UPDATE followups SET sent_at='2026-01-02' WHERE sequence_no=1")
         self.pipeline.run_followups(dry_run=False)

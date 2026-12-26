@@ -153,7 +153,7 @@ class TestRunning(ApiTestCase):
         self.api._lock.acquire()
         try:
             for path in ("draft", "answers"):
-                self.assertIn("run is under way", self.refused(f"/api/jobs/{job_id}/{path}", 409))
+                self.assertIn("something else is running", self.refused(f"/api/jobs/{job_id}/{path}", 409))
         finally:
             self.api._lock.release()
 
@@ -192,6 +192,9 @@ class TestCreditApi(ApiTestCase):
             with mock.patch.dict(os.environ, {"OPENAI_MODEL": "new-model"}):
                 self.assertFalse(self.get("/api/credit")["priced"])
                 self.assertIn("price", self.refused("/api/credit", on=True, left=5))
+                with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}):
+                    now = self.get("/api/credit")
+                    self.assertEqual((now["service"], now["priced"]), ("claude", True))
             self.post("/api/credit", left=4.99, keep=1)
             self.assertFalse(self.get("/api/credit")["on"])
             now = self.post("/api/credit", on=True)

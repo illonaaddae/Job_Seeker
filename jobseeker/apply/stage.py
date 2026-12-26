@@ -117,7 +117,7 @@ class ApplyStage:
         }
         return result
 
-    def finish(self, app_id: int) -> "StageResult":
+    def finish(self, app_id: int, *, not_received: bool = False) -> "StageResult":
         """Open one form, filled in, for the applicant to check and submit."""
         from ..pipeline import StageResult
 
@@ -132,6 +132,11 @@ class ApplyStage:
             return result
         if application.form_state in {FormState.SUBMITTING, FormState.UNCLEAR}:
             result.messages.append("this may already have arrived. Say whether it did first")
+            return result
+        if application.pressed_at and not not_received:
+            result.messages.append(
+                "submit was pressed on this before. Check that they did not get it, then add --not-received"
+            )
             return result
         # Only the applicant knows whether they pressed submit in that window, so
         # it counts as unclear until a confirmation is seen, even after a crash.

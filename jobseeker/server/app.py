@@ -332,7 +332,7 @@ class Api:
 
     def credit(self, **_: Any) -> dict[str, Any]:
         """What writing with AI costs, and whether it may."""
-        service = provider.preferred()
+        service = provider.active() or provider.preferred()
         return {
             **credit.report(self.db),
             "service": service,
@@ -440,7 +440,9 @@ class Api:
         elif action == "finish":
             if application.form_state == FormState.UNCLEAR:
                 raise ApiError("say whether the company received it first", HTTPStatus.CONFLICT)
-            return self.run_stage("finish", {"application_id": int(app_id)})
+            return self.run_stage("finish", {
+                "application_id": int(app_id), "not_received": body.get("not_received") is True,
+            })
         else:
             raise ApiError("action must be retry, submitted, skip or finish")
         if not moved:
@@ -746,7 +748,7 @@ class Api:
     def _alone(self) -> Iterator[None]:
         """Work that must not overlap a run. Says so at once instead of hanging."""
         if not self._lock.acquire(blocking=False):
-            raise ApiError("a run is under way. Try again when it finishes", HTTPStatus.CONFLICT)
+            raise ApiError("something else is running or being written. Try again in a moment", HTTPStatus.CONFLICT)
         try:
             yield
         finally:
@@ -862,7 +864,9 @@ class Api:
             "apply": lambda: self.pipeline.apply(
                 limit=body.get("limit"), dry_run=not bool(body.get("live"))
             ),
-            "finish": lambda: self.pipeline.forms.finish(int(body.get("application_id", 0))),
+            "finish": lambda: self.pipeline.forms.finish(
+                int(body.get("application_id", 0)), not_received=body.get("not_received") is True
+            ),
             "auto_approve": lambda: self.pipeline.auto_approve(),
             "digest": lambda: self.pipeline.send_digest(dry_run=not bool(body.get("live"))),
             "daily": lambda: {

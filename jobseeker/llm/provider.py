@@ -116,7 +116,8 @@ def preferred() -> str:
     """The service that has a key and would be used first, on or off."""
     choice = (env.get("WRITER", "auto") or "auto").strip().lower()
     names = (choice,) if choice in PROVIDERS else PROVIDERS
-    return next((name for name in names if env.get(_KEY_FOR[name])), "")
+    keyed = [name for name in names if env.get(_KEY_FOR[name])]
+    return next((name for name in keyed if model_for(name) in credit.PRICES), next(iter(keyed), ""))
 
 
 def active(prefer: str | None = None) -> str:

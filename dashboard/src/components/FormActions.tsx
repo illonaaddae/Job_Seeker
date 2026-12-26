@@ -1,5 +1,5 @@
 /** What the user can do about an application whose form stopped part way. */
-import { useState } from "react";
+import { useId, useState } from "react";
 import { api } from "../api";
 import type { FormState } from "../types";
 import type { Notify } from "./Ui";
@@ -25,6 +25,7 @@ export function FormActions({
   notify: Notify;
 }) {
   const [busy, setBusy] = useState(false);
+  const noteId = useId();
 
   async function act(action: "retry" | "submitted" | "skip", message: string, detail?: string) {
     setBusy(true);
@@ -43,7 +44,7 @@ export function FormActions({
   return (
     <>
     {pressed && state !== "unclear" ? (
-      <p id={`sent-${id}`} className="mt-2 text-sm text-soft">
+      <p id={noteId} className="mt-2 text-sm text-soft">
         Submit was pressed once already. Check your email for a confirmation before you send it again.
       </p>
     ) : null}
@@ -70,7 +71,7 @@ export function FormActions({
             type="button"
             className="btn btn-main"
             disabled={busy || running}
-            aria-describedby={pressed ? `sent-${id}` : undefined}
+            aria-describedby={pressed ? noteId : undefined}
             onClick={() => onFinish(id, company, pressed)}
           >
             {pressed ? "They never got it, finish in browser" : "Finish in browser"}

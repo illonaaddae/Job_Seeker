@@ -209,7 +209,7 @@ def cmd_send(pipeline: Pipeline, args: argparse.Namespace) -> Any:
 
 def cmd_apply(pipeline: Pipeline, args: argparse.Namespace) -> Any:
     if args.finish:
-        return pipeline.forms.finish(args.finish)
+        return pipeline.forms.finish(args.finish, not_received=args.not_received)
     if args.live:
         refusal = pipeline.forms.refusal()
         if refusal:
@@ -585,6 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int)
     p.add_argument("--finish", type=int, metavar="APPLICATION_ID",
                    help="open one form filled in, for you to check and submit")
+    p.add_argument("--not-received", action="store_true",
+                   help="with --finish: submit was pressed before and you checked it did not arrive")
     p.set_defaults(func=cmd_apply)
 
     p = sub.add_parser("questions", help="answer what the forms asked")
