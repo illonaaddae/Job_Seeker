@@ -8,8 +8,8 @@
   "timeline": "August 2026, ongoing",
   "role": "Sole engineer, product and build",
   "teamSize": "Solo",
-  "description": "An engine that finds live roles, scores each one against a structured profile, writes a tailored letter, sends it under strict guardrails, and reads the inbox to work out what came back.",
-  "longDescription": "JobSeeker turns a job search into a pipeline. It pulls open roles from the public APIs of Greenhouse, Lever, Ashby and Workable, scores every one against a structured profile using an explainable model, and drafts a cover letter written against that specific job description. Approved applications are sent over SMTP with a tailored CV attached, followed up twice inside the original thread, and every reply is read back over IMAP, classified, and used to update the funnel.\n\nThe engine is written in Python with no third party dependencies at all. It has its own PDF writer, its own HTTP client, its own DNS resolver for checking that an address can receive mail, and SQLite for state, so it runs identically on a laptop, in CI and inside a container. The dashboard is React and TypeScript with hand drawn SVG charts and no charting library.\n\nIt runs on Azure, behind a password, and it sends real applications on my behalf every week.",
+  "description": "An app that finds live roles, scores each one against a profile, writes a tailored letter, fills in the application form under strict limits, and reads the inbox to work out what came back.",
+  "longDescription": "JobSeeker turns a job search into a pipeline. It pulls open roles from the public APIs of Greenhouse, Lever, Ashby and Workable, scores every one against a structured profile using an explainable model, and drafts a cover letter written against that specific job description. Approved applications go out by email with a tailored CV attached, or through the company's own form, which it fills in with Chrome. Follow ups go out inside the original thread, and every reply is read back over IMAP, classified, and used to update the record.\n\nThe engine is written in Python and runs on the standard library alone. It has its own PDF writer, its own HTTP client, its own DNS resolver for checking that an address can receive mail, and SQLite for state. Filling in forms is an optional add-on that uses Playwright. The dashboard is React and TypeScript on its own small design system, in light and dark, made for a laptop and a phone.\n\nIt runs on my own computer, not on a public server, because it holds my personal details and can write to companies in my name. The code is public and the screenshots use made-up companies.",
   "technologies": [
     "Python",
     "SQLite",
@@ -17,8 +17,8 @@
     "TypeScript",
     "Tailwind CSS",
     "Vite",
-    "Claude API",
-    "Azure App Service",
+    "Playwright",
+    "OpenAI API",
     "SMTP",
     "IMAP",
     "GitHub Actions"
@@ -30,14 +30,15 @@
     "Guardrails before every send: daily caps, a per company cooling off window, a suppression list, deliverability checks and a required human approval",
     "Follow ups sent twice inside the original email thread, cancelled automatically the moment a human replies",
     "Bounce detection that marks an application failed, suppresses the address and cancels its scheduled follow ups",
-    "An apply pack for roles that use a form, preparing every field and free text answer to copy, because automated form submission breaches ATS terms of service",
-    "A React dashboard covering the whole funnel, with password sign in, light and dark themes and no charting library"
+    "Form filling on Greenhouse, Lever and Ashby that never guesses: a required question it cannot answer stops the application and waits for me, and a form is never submitted twice",
+    "Spending limits on AI writing, with a switch, a budget and a free template writer when it is off",
+    "A React dashboard for the whole search, with password sign in, light and dark themes and full keyboard use"
   ],
   "challenge": "Applying for engineering roles at any volume means doing the same work repeatedly: reading a description, deciding whether it fits, rewriting the same letter, tracking what was sent and chasing what went quiet. The admin crowds out the thinking that actually matters. Automating it is easy to do badly. A system that can email strangers in your name will, if built carelessly, damage the reputation it is supposed to build.",
-  "solution": "I built the pipeline around restraint rather than volume. Scoring is explainable, so every decision can be inspected: six named signals, a stored breakdown, and hard blockers for seniority, location and technologies I do not use. Drafting and sending are separate stages with a human approval between them, and live sending is off by default and cannot be turned on by a redeploy. Everything written passes a style guard that enforces my own voice and rejects anything generic. When I wanted the system to fill in application forms automatically, I read the terms of service properly and stopped. It now prepares every answer and I submit.",
-  "results": "The engine tracks close to two thousand live roles, of which two hundred and thirty scored high enough to shortlist, and it has sent real applications with follow ups scheduled inside each thread. Scoring started at twenty nine milliseconds per job and is now four, after profiling showed sixty thousand regex scans that a substring check could reject first. Eighty one tests cover the style rules, the scoring blockers, the send guardrails, the PDF writer and bounce handling.",
-  "lessonsLearned": "The hard part was never generating text. It was deciding what the system should refuse to do.\n\nTwo moments changed the design. The first was reading the ATS terms of service and dropping automated form filling, which made the product slower and correct. The second was my first real send bouncing: an application that looks sent but never arrived is worse than one never sent, because the funnel lies to you and the follow ups chase a dead address. That became DNS verification before sending, bounce detection on the way back, and automatic suppression.\n\nThe no dependency constraint taught me the most. Writing a PDF writer and a DNS client by hand meant understanding formats I had only ever consumed through a library.",
+  "solution": "I built the pipeline around restraint rather than volume. Scoring is explainable, so every decision can be inspected: six named signals, a stored breakdown, and hard blockers for seniority, location and technologies I do not use. Drafting and sending are separate stages, live sending is off by default, and I choose how much may happen without me. Everything written passes a style guard that enforces my own voice and rejects anything generic. Form filling only uses answers I have given, leaves personal questions blank or declined, hands robot checks to me, and stops when a company asks for no automation.",
+  "results": "A single practice run read about two and a half thousand open roles, stored about fifteen hundred new ones and shortlisted 187. Scoring started at twenty nine milliseconds per job and is now four, after profiling showed sixty thousand regex scans that a substring check could reject first. More than 280 tests cover the style rules, the scoring blockers, the limits on sending, form filling and sign in.",
+  "lessonsLearned": "The hard part was never generating text. It was deciding what the system should refuse to do.\n\nTwo moments changed the design. The first was form filling. I left it out at first, then built it to stop whenever it is unsure, because a wrong answer sent in my name is worse than a form left for me to finish. The second was my first real send bouncing: an application that looks sent but never arrived is worse than one never sent, because the record lies to you and the follow ups chase a dead address. That became DNS verification before sending, bounce detection on the way back, and automatic suppression.\n\nKeeping the engine free of dependencies taught me the most. Writing a PDF writer and a DNS client by hand meant understanding formats I had only ever consumed through a library.",
   "githubUrl": "https://github.com/illonaaddae/Job_Seeker",
   "liveUrl": "",
-  "image": ""
+  "image": "docs/portfolio-cover.webp"
 }

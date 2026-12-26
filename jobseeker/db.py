@@ -31,6 +31,9 @@ from .models import (
 
 EVERY = -1     # as a limit: SQLite reads a negative one as no limit
 
+# Why an application was dropped, in the words the applicant reads.
+POSTING_CLOSED = "the company has taken this job down"
+
 SCHEMA_VERSION = 1
 
 SCHEMA = """
@@ -376,6 +379,7 @@ class Database:
                     job_id,
                 ),
             )
+            self._reopen(job_id)
             return job_id, False
         cur = self.conn.execute(
             "INSERT INTO jobs(company_id, company_name, source, external_id, title, url, location, "
@@ -404,6 +408,44 @@ class Database:
             ),
         )
         return int(cur.lastrowid or 0), True
+
+    def close_missing_jobs(self, source: str, company: str, listed: set[str]) -> int:
+        """Retire what a company no longer lists. Returns how many jobs closed.
+
+        Applications that have not gone out are dropped with it. One that may
+        have reached the company is left for the applicant to settle.
+        """
+        gone = [
+            int(r["id"])
+            for r in self.query(
+                "SELECT id, external_id FROM jobs WHERE source = ? AND company_name = ? "
+                "AND status IN ('new', 'scored', 'shortlisted', 'drafted')", (source, company),
+            )
+            if r["external_id"] not in listed
+        ]
+        with self.tx() as conn:
+            for job_id in gone:
+                conn.execute("UPDATE jobs SET status = 'expired' WHERE id = ?", (job_id,))
+                conn.execute(
+                    "UPDATE applications SET status = 'withdrawn', form_state = '', form_note = ?, "
+                    "updated_at = ? WHERE job_id = ? AND status IN ('draft', 'approved', 'failed') "
+                    "AND pressed_at = '' AND sent_at = '' AND form_state NOT IN ('submitting', 'unclear')",
+                    (POSTING_CLOSED, utcnow(), job_id),
+                )
+        return len(gone)
+
+    def _reopen(self, job_id: int) -> None:
+        """A closed posting is listed again, so what closing it undid comes back."""
+        self.conn.execute(
+            "UPDATE jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM applications WHERE job_id = jobs.id) "
+            "THEN 'drafted' ELSE 'new' END WHERE id = ? AND status = 'expired'", (job_id,),
+        )
+        # Back as a draft, so it needs a fresh yes.
+        self.conn.execute(
+            "UPDATE applications SET status = 'draft', form_note = '', updated_at = ? "
+            "WHERE job_id = ? AND status = 'withdrawn' AND form_note = ? AND pressed_at = ''",
+            (utcnow(), job_id, POSTING_CLOSED),
+        )
 
     def job_ids(self, status: str | None = None) -> list[int]:
         where, params = self._job_filter(status, None, None, None)

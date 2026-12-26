@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, getToken, setToken } from "../api";
+import { Icon } from "../components/Icons";
 import { PasswordField } from "../components/PasswordField";
-import { Facts, Loading, LoadFailed, PageHead, Tag, type Notify } from "../components/Ui";
+import { Loading, LoadFailed, Mark, PageHead, Tag, type Notify } from "../components/Ui";
 import type { Profile, SessionState } from "../types";
 
 function Password({
@@ -101,17 +102,41 @@ function ApiToken({ notify }: { notify: Notify }) {
   );
 }
 
-const LINKS: [string, string][] = [
-  ["Name", "full_name"],
-  ["Headline", "headline"],
+const FACTS: [string, string][] = [
   ["Email", "email"],
   ["Phone", "phone"],
   ["Location", "location"],
-  ["Available", "availability"],
   ["Website", "website"],
   ["LinkedIn", "linkedin"],
   ["GitHub", "github"],
+  ["Available", "availability"],
 ];
+
+/** A web address without the parts nobody reads, and only a link when it is one. */
+function Fact({ value }: { value: string }) {
+  if (!/^https?:\/\//.test(value)) return value;
+  return (
+    <a className="link" href={value} target="_blank" rel="noreferrer">
+      {value.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+      <Icon name="link" size={16} />
+      <span className="sr-only">(opens in a new tab)</span>
+    </a>
+  );
+}
+
+function Words({ title, words }: { title: string; words: string[] }) {
+  if (!words.length) return null;
+  return (
+    <div className="mt-5">
+      <h3 className="text-[16px]">{title}</h3>
+      <ul className="words">
+        {words.map((word) => (
+          <li key={word}>{word}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function Settings({ notify }: { notify: Notify }) {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -131,7 +156,9 @@ export function Settings({ notify }: { notify: Notify }) {
   useEffect(load, []);
 
   if (error) return <LoadFailed detail={error} onRetry={load} />;
-  const list = (key: string) => ((profile?.targeting[key] as string[] | undefined) ?? []).join(", ");
+  const words = (key: string) => (profile?.targeting[key] as string[] | undefined) ?? [];
+  const checks = profile?.readiness ?? [];
+  const ready = checks.filter((check) => check.ready).length;
 
   return (
     <>
@@ -142,57 +169,69 @@ export function Settings({ notify }: { notify: Notify }) {
         <Loading />
       ) : (
         <div className="stack">
-          <div className="two">
+          <section className="card">
+            <div className="who">
+              <Mark name={profile.identity.full_name ?? ""} />
+              <div className="grow">
+                <h2>{profile.identity.full_name}</h2>
+                <p className="text-soft">{profile.identity.headline}</p>
+              </div>
+            </div>
+            <dl className="facts">
+              {FACTS.filter(([, key]) => profile.identity[key]).map(([label, key]) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <Fact value={profile.identity[key]} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-5 text-sm text-soft">
+              Read from your profile file in the data folder. Change it there and start JobSeeker
+              again.
+            </p>
+          </section>
+          <div className="pair">
             <section className="card">
-              <h2>About you</h2>
-              <Facts
-                rows={LINKS.filter(([, key]) => profile.identity[key]).map(([label, key]) => [
-                  label,
-                  profile.identity[key],
-                ])}
-              />
-              <p className="mt-3 text-sm text-soft">
-                Read from your profile file in the data folder. Change it there and start JobSeeker
-                again.
-              </p>
+              <h2>What counts as a match</h2>
+              <Words title="Jobs you want" words={words("roles")} />
+              <Words title="Your main skills" words={profile.skills.core} />
+              <Words title="Also useful" words={profile.skills.secondary} />
+              <Words title="Never show" words={words("exclude_keywords")} />
             </section>
             <section className="card">
               <h2>What is connected</h2>
-              <ul className="rows">
-                {(profile.readiness ?? []).map((check) => (
-                  <li key={check.key}>
-                    <span className="grow">
-                      <Tag dot={check.ready ? "--ok" : "--field"}>{check.label}</Tag>
-                      <small className="block">{check.ready ? "Ready" : check.how}</small>
-                    </span>
+              <p className="text-soft">
+                {ready} of {checks.length} ready
+              </p>
+              <ul className="rows mt-2">
+                {checks.map((check) => (
+                  <li key={check.key} className="flex-wrap">
+                    <b className="grow basis-48">{check.label}</b>
+                    <Tag dot={check.ready ? "--ok" : "--field"}>
+                      {check.ready ? "Ready" : "Not set up"}
+                    </Tag>
+                    {check.ready ? null : <small className="basis-full">{check.how}</small>}
                   </li>
                 ))}
               </ul>
             </section>
           </div>
-          <section className="card">
-            <h2>What counts as a match</h2>
-            <Facts
-              rows={(
-                [
-                  ["Jobs you want", list("roles")],
-                  ["Never show", list("exclude_keywords")],
-                  ["Your main skills", profile.skills.core.join(", ")],
-                  ["Also useful", profile.skills.secondary.join(", ")],
-                ] as [string, string][]
-              ).filter(([, value]) => value)}
-            />
-          </section>
-          <Password session={session} onChanged={load} notify={notify} />
-          <ApiToken notify={notify} />
+          <div className="pair">
+            <Password session={session} onChanged={load} notify={notify} />
+            <ApiToken notify={notify} />
+          </div>
           {session.auth_required ? (
-            <button
-              type="button"
-              className="btn justify-self-start"
-              onClick={() => void api.signOut()}
-            >
-              Sign out
-            </button>
+            <section className="card head">
+              <div className="grow basis-60">
+                <h2>Signed in on this browser</h2>
+                <p className="text-soft">Sign out if other people use this computer.</p>
+              </div>
+              <button type="button" className="btn" onClick={() => void api.signOut()}>
+                Sign out
+              </button>
+            </section>
           ) : null}
         </div>
       )}

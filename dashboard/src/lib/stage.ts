@@ -51,8 +51,10 @@ export function goesOut(pilot: Autopilot | undefined, channel: Application["chan
 }
 
 export function stageOf(
-  application: Pick<Application, "status" | "form_state">,
+  application: Pick<Application, "status" | "form_state"> & { form_note?: string },
 ): Stage {
+  if (application.status === "withdrawn" && application.form_note?.includes("taken this job down"))
+    return { label: "Job closed", dot: "--bad", next: "The company has taken this job down." };
   if (application.status === "approved" && FORM[application.form_state])
     return FORM[application.form_state];
   return STATUS[application.status];

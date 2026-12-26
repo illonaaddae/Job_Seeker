@@ -6,6 +6,7 @@ import { STATUS_LABEL, goesOut, stageOf } from "../lib/stage";
 import type { Application, Autopilot, Contact, Job } from "../types";
 import { ApplyPack } from "./ApplyPack";
 import { FormActions } from "./FormActions";
+import { Select } from "./Select";
 import { Icon } from "./Icons";
 import { Facts, Fold, Loading, LoadFailed, Mark, Stale, Tag, type Notify } from "./Ui";
 
@@ -193,25 +194,23 @@ export function JobPanel({
             />
           ) : null}
           {application.status === "sent" || LATER.includes(application.status) ? (
-            <label className="mt-3 flex items-center gap-3">
-              <span className="font-semibold">Update</span>
-              <select
-                className="field max-w-64"
+            <div className="mt-3 flex items-center gap-3">
+              <span id="update-label" className="font-semibold">
+                Update
+              </span>
+              <Select
+                className="max-w-64"
                 value={application.status}
-                disabled={Boolean(busy)}
-                onChange={(event) =>
-                  void act("status", () =>
-                    api.setApplicationStatus(application.id, event.target.value),
-                  )
+                labelledBy="update-label"
+                options={["sent", ...LATER].map((status) => ({
+                  value: status,
+                  label: STATUS_LABEL(status),
+                }))}
+                onChange={(status) =>
+                  void act("status", () => api.setApplicationStatus(application.id, status))
                 }
-              >
-                {["sent", ...LATER].map((status) => (
-                  <option key={status} value={status}>
-                    {STATUS_LABEL(status)}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
           ) : null}
         </section>
       ) : null}

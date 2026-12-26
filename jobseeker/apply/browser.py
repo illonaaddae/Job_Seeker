@@ -4,7 +4,7 @@ Uses the Chrome already installed on this computer, in a profile of its own, so
 it never touches the applicant's tabs, passwords or signed in accounts.
 Playwright drives it and is the project's only optional dependency:
 
-    python3 -m pip install -r requirements-apply.txt
+    python3 -m venv .venv && .venv/bin/pip install -r requirements-apply.txt
 
 What it will not do: solve or dodge a robot check, disguise that it is
 automated, open a site outside the allow list, or press submit twice.
@@ -77,7 +77,9 @@ def available() -> tuple[bool, str]:
     try:
         import playwright.sync_api  # noqa: F401
     except ImportError:
-        return False, "Playwright is not installed: python3 -m pip install -r requirements-apply.txt"
+        return False, (
+            "Playwright is not installed: python3 -m venv .venv && .venv/bin/pip install -r requirements-apply.txt"
+        )
     return True, ""
 
 
@@ -227,7 +229,7 @@ class ApplyBrowser:
     ) -> Outcome:
         response = page.goto(target, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)
         if response and response.status in (404, 410):
-            return Outcome("closed", "the posting has been taken down")
+            return Outcome("closed", "the company has taken this job down")
         try:
             page.wait_for_selector("input[type=file], input[type=email]", state="attached", timeout=15_000)
         except Exception:  # noqa: BLE001 - no form is an answer, not a crash

@@ -1,5 +1,6 @@
 /** Page controls for a long list, with the rows per page the user prefers. */
 import { useCallback, useState } from "react";
+import { Select } from "./Select";
 
 const SIZES = [10, 25, 50, 100];
 const KEY = "jobseeker.rows";
@@ -68,19 +69,15 @@ export function Pager({
   return (
     <div className="pager">
       <p>{range(page * size, shown, total)}</p>
-      <label>
-        Show
-        <select
-          className="field"
-          value={size}
-          aria-label={`${what} per page`}
-          onChange={(event) => resize(Number(event.target.value))}
-        >
-          {SIZES.map((option) => (
-            <option key={option}>{option}</option>
-          ))}
-        </select>
-      </label>
+      <div className="size">
+        <span aria-hidden="true">Show</span>
+        <Select
+          value={String(size)}
+          label={`Show, ${what.toLowerCase()} per page`}
+          options={SIZES.map((option) => ({ value: String(option), label: String(option) }))}
+          onChange={(next) => resize(Number(next))}
+        />
+      </div>
       {last > 0 ? (
         <nav aria-label={`${what}, pages`}>
           <button type="button" className="btn" aria-disabled={page === 0} onClick={() => page > 0 && setPage(page - 1)}>

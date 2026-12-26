@@ -65,6 +65,8 @@ LOGIN_HTML = """<!doctype html>
     background: var(--card); border: 1px solid var(--field); border-radius: 12px;
   }
   :focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+  input:focus-visible { border-color: var(--brand); outline: 2px solid var(--brand); outline-offset: -2px; }
+  input:autofill { -webkit-text-fill-color: var(--ink); box-shadow: inset 0 0 0 100px var(--tint); }
   button[type="submit"] {
     width: 100%; min-height: 48px; margin-top: 16px; border: 0; border-radius: 12px;
     background: var(--brand); color: var(--on); font: 600 16px/1 "Figtree", system-ui, sans-serif;

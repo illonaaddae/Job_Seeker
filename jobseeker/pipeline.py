@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from . import autopilot as autopilot_module
 from . import sources as source_pkg
-from .apply.sites import form_url
+from .apply.sites import HOSTS, form_url
 from .apply.stage import ApplyStage, midnight, stuck_before
 from .config import Settings
 from .db import EVERY, Database
@@ -135,6 +135,16 @@ class Pipeline:
             job.company_id = company_id
             _, was_new = self.db.upsert_job(job)
             new_count += int(was_new)
+
+        # These three list everything a company has open. A company that came back
+        # empty, or not at all, may only be having a bad day, so it is left alone.
+        listed: dict[tuple[str, str], set[str]] = {}
+        for job in collected:
+            if job.source in HOSTS and job.company_name:
+                listed.setdefault((job.source, job.company_name), set()).add(job.external_id)
+        result.counts["closed"] = sum(
+            self.db.close_missing_jobs(source, company, ids) for (source, company), ids in listed.items()
+        )
 
         result.counts["fetched"] = len(collected)
         result.counts["new"] = new_count

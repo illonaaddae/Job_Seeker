@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from jobseeker.config import Settings
-from jobseeker.db import Database
+from jobseeker.db import POSTING_CLOSED, Database
 from jobseeker.models import Application, ApplicationStatus, Company, Job, JobStatus
 from jobseeker.pipeline import Pipeline
 
@@ -76,6 +76,104 @@ class TestPersistence(PipelineTestCase):
         score = self.pipeline.score_one(job)
         self.assertGreater(score, 60)
         self.assertEqual(self.pipeline.db.get_job(int(job.id)).status, JobStatus.SHORTLISTED)
+
+
+class TestClosedJobs(PipelineTestCase):
+    """What a company stops listing is retired, and nothing else is."""
+
+    def _discover(self, *listed: tuple[str, str], source: str = "greenhouse", fetch=None):
+        """A run where the source lists these (company, id) pairs."""
+        found = [
+            Job(title=f"Engineer {ref}", company_name=company, source=source, external_id=ref)
+            for company, ref in listed
+        ]
+        with mock.patch("jobseeker.pipeline.get_source", return_value=fetch or (lambda **_: found)):
+            return self.pipeline.discover([source])
+
+    def _state(self, ref: str) -> tuple[str, str | None]:
+        row = self.pipeline.db.one(
+            "SELECT j.status, a.status AS app FROM jobs j LEFT JOIN applications a ON a.job_id = j.id "
+            "WHERE j.external_id = ?", (ref,),
+        )
+        return row["status"], row["app"]
+
+    def _apply(self, ref: str, status: str, **columns) -> None:
+        db = self.pipeline.db
+        job_id = db.one("SELECT id FROM jobs WHERE external_id = ?", (ref,))["id"]
+        app_id = db.upsert_application(Application(job_id=job_id, status=status))
+        with db.tx() as conn:
+            conn.execute("UPDATE jobs SET status = 'drafted' WHERE id = ?", (job_id,))
+            for column, value in columns.items():
+                conn.execute(f"UPDATE applications SET {column} = ? WHERE id = ?", (value, app_id))
+
+    def test_a_job_no_longer_listed_closes_with_its_unsent_application(self):
+        self._discover(("Acme", "a1"), ("Acme", "a2"))
+        self._apply("a1", "approved", form_state="questions")
+        result = self._discover(("Acme", "a2"))
+        self.assertEqual(result.counts["closed"], 1)
+        self.assertEqual(self._state("a1"), ("expired", "withdrawn"))
+        self.assertEqual(self._state("a2"), ("new", None))
+        row = self.pipeline.db.one("SELECT form_state, form_note FROM applications")
+        self.assertEqual((row["form_state"], row["form_note"]), ("", POSTING_CLOSED))
+
+    def test_a_company_that_came_back_empty_is_left_alone(self):
+        self._discover(("Acme", "a1"), ("Beta", "b1"))
+        self.assertEqual(self._discover(("Beta", "b1")).counts["closed"], 0)
+        self.assertEqual(self._discover().counts["closed"], 0)
+        self.assertEqual(self._state("a1"), ("new", None))
+
+    def test_a_source_that_failed_closes_nothing(self):
+        self._discover(("Acme", "a1"))
+        self._discover(fetch=mock.Mock(side_effect=OSError("down")))
+        self.assertEqual(self._state("a1"), ("new", None))
+
+    def test_a_source_that_lists_only_some_jobs_closes_nothing(self):
+        self._discover(("Acme", "a1"), source="remoteok")
+        self._discover(("Acme", "a2"), source="remoteok")
+        self.assertEqual(self._state("a1"), ("new", None))
+
+    def test_the_same_company_on_another_source_is_left_alone(self):
+        self._discover(("Acme", "a1"), source="lever")
+        self._discover(("Acme", "a2"), source="greenhouse")
+        self.assertEqual(self._state("a1"), ("new", None))
+
+    def test_a_listed_job_merged_as_a_duplicate_does_not_close(self):
+        self._discover(("Acme", "a1"), ("Acme", "a2"))
+        with mock.patch("jobseeker.pipeline.dedupe", side_effect=lambda jobs: jobs[:1]):
+            self._discover(("Acme", "a1"), ("Acme", "a2"))
+        self.assertEqual(self._state("a2"), ("new", None))
+
+    def test_what_may_have_reached_the_company_is_never_withdrawn(self):
+        now = "2026-12-01T00:00:00Z"
+        cases = {
+            "sent": dict(status="sent", sent_at=now),
+            "going": dict(status="approved", form_state="submitting", pressed_at=now),
+            "unsure": dict(status="approved", form_state="unclear", pressed_at=now),
+            "pressed": dict(status="failed", pressed_at=now),
+            "talking": dict(status="interview", sent_at=now),
+        }
+        self._discover(("Acme", "open"), *(("Acme", ref) for ref in cases))
+        for ref, columns in cases.items():
+            self._apply(ref, columns.pop("status"), **columns)
+        before = {ref: self._state(ref)[1] for ref in cases}
+        self._discover(("Acme", "open"))
+        self.assertEqual({ref: self._state(ref)[1] for ref in cases}, before)
+
+    def test_a_job_listed_again_comes_back_needing_a_fresh_yes(self):
+        self._discover(("Acme", "a1"), ("Acme", "a2"), ("Acme", "a3"))
+        self._apply("a1", "approved")
+        self._discover(("Acme", "a3"))
+        self._discover(("Acme", "a1"), ("Acme", "a2"), ("Acme", "a3"))
+        self.assertEqual(self._state("a1"), ("drafted", "draft"))
+        self.assertEqual(self._state("a2"), ("new", None))
+        self.assertEqual(self.pipeline.db.one("SELECT form_note FROM applications")["form_note"], "")
+
+    def test_one_the_applicant_withdrew_stays_withdrawn(self):
+        self._discover(("Acme", "a1"), ("Acme", "a2"))
+        self._apply("a1", "withdrawn")
+        self._discover(("Acme", "a2"))
+        self._discover(("Acme", "a1"), ("Acme", "a2"))
+        self.assertEqual(self._state("a1")[1], "withdrawn")
 
 
 class TestDrafting(PipelineTestCase):
