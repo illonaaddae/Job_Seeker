@@ -1,5 +1,10 @@
 # Deploying JobSeeker
 
+**You do not need this to use JobSeeker.** It runs on your own computer, and
+that is the only place it can fill in company forms, because it uses your Chrome.
+These scripts host the rest of it. They only pass on an Anthropic key, so add
+`OPENAI_API_KEY` to the app's settings yourself if you write with OpenAI.
+
 Two ways to run this in Azure. The first is the one to use.
 
 ---
